@@ -110,7 +110,9 @@ CSS = """
 [class*="st-key-cell"] [data-testid="stMarkdownContainer"]{overflow:visible !important}
 .chip{margin:1px 0}
 .mv{display:none}
-.wd{padding:3px 0}
+.wd{margin-bottom:6px}
+[data-testid="stMarkdownContainer"]:has(.ev){padding-bottom:8px}
+.wd{padding:3px 0;position:relative;z-index:1}
 .wk td{height:clamp(24px,calc((100vh - 360px)/16),40px)}
 }
 </style>
@@ -848,7 +850,7 @@ def notify_panel():
     saved = (get_user(user) or {}).get("email") or ""
     st.caption("事件到了「開始前 N 分鐘」會寄信到這個信箱；新增事件時選擇提醒時間即可。")
     email = st.text_input("通知 Email", saved, placeholder="name@gmail.com")
-    if st.button("儲存 Email", use_container_width=True, type="primary"):
+    if st.button("修改 Email" if saved else "儲存 Email", use_container_width=True, type="primary"):
         email = email.strip()
         if email and not EMAIL_RE.match(email):
             st.error("Email 格式不正確")
