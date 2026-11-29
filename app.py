@@ -71,16 +71,14 @@ CSS = """
     background:rgba(79,142,247,.06)}
 [class*="st-key-cellhol-"]{background:rgba(128,128,128,.22)}
 .cal td.hol{background:rgba(128,128,128,.22)}
-.st-key-topbar [data-testid="stHorizontalBlock"]{flex-wrap:nowrap;align-items:center}
+.st-key-topbar [data-testid="stHorizontalBlock"]{flex-wrap:nowrap;align-items:center;gap:.4rem}
 .st-key-topbar [data-testid="stColumn"]:first-child{flex:1 1 auto !important;width:auto !important}
-.st-key-topbar [data-testid="stColumn"]:last-child{flex:0 0 auto !important;width:auto !important;min-width:0 !important;
-    display:flex;justify-content:flex-end}
-.st-key-topbar button{min-height:2.7rem;min-width:2.7rem;padding:0 .6rem}
-.st-key-topbar button p{font-size:27px;line-height:1}
-.st-key-toolbar{display:flex;flex-direction:row !important;justify-content:flex-end;flex-wrap:nowrap;gap:.5rem}
-.st-key-toolbar > *{width:auto !important;flex:0 0 auto !important}
-.st-key-toolbar button{min-height:2rem;padding:0 .7rem}
-.st-key-toolbar button p{font-size:13px;white-space:nowrap}
+.st-key-topbar [data-testid="stColumn"]:not(:first-child){flex:0 0 auto !important;width:auto !important;min-width:0 !important}
+.st-key-topbar h1{font-size:1.8rem;padding:0}
+.st-key-topbar button{min-height:2.2rem;padding:0 .7rem}
+.st-key-topbar button p{font-size:13px;white-space:nowrap}
+.st-key-topbar [data-testid="stColumn"]:last-child button{min-width:2.5rem;padding:0 .5rem}
+.st-key-topbar [data-testid="stColumn"]:last-child button p{font-size:24px;line-height:1}
 [class*="st-key-cell"] button{border:none;background:transparent;box-shadow:none;
     min-height:1.7rem;padding:0 .3rem;justify-content:flex-start;width:auto}
 [class*="st-key-cell"] button p{font-weight:700;font-size:15px}
@@ -100,6 +98,18 @@ CSS = """
 .ev .ti{font-size:16px;font-weight:600}
 .ev .badge{color:#fff;font-size:11px;font-weight:500;border-radius:999px;padding:1px 9px;margin-left:8px}
 .ev .no{font-size:13px;opacity:.7;margin-top:4px}
+@media (min-width:641px){  /* 電腦版：月 / 週檢視縮成一頁，不用捲動就看得到今天 */
+.block-container{padding-top:3rem !important;padding-bottom:.5rem !important}
+.block-container > [data-testid="stVerticalBlock"]{gap:.5rem !important}
+.st-key-headrow h3{font-size:1.35rem !important;padding:0 !important;margin:0 !important}
+.st-key-monthgrid{gap:.3rem !important}
+.st-key-monthgrid [data-testid="stHorizontalBlock"]{gap:.3rem !important}
+[class*="st-key-cell"]{height:clamp(72px,calc((100vh - 340px)/6),150px);min-height:0 !important;
+    overflow:hidden;padding:3px 6px !important}
+.chip{margin:1px 0}
+.wd{padding:3px 0}
+.wk td{height:clamp(24px,calc((100vh - 360px)/16),40px)}
+}
 </style>
 """
 
@@ -511,6 +521,11 @@ def important_panel(events):
 
 
 def month_view(events, cur):
+    with st.container(key="monthgrid"):  # 方便用 CSS 縮小列距，讓整個月一頁看完
+        _month_grid(events, cur)
+
+
+def _month_grid(events, cur):
     hol = holiday_dates(events)
     for c, w in zip(st.columns(7), WEEKDAYS):
         c.markdown(f"<div class='wd'>週{w}</div>", unsafe_allow_html=True)
@@ -899,20 +914,19 @@ inject_mobile_css()
 sel = st.session_state.get("selected")
 
 # 右上角設定鈕（課表匯入、匯入 / 匯出、登出）；放假只在「點進日期」的當天頁面設定
+# 標題 + 新增 + 清除 + 設定 全部放在同一排，省下垂直空間
 with st.container(key="topbar"):
-    top_l, top_r = st.columns([8, 1])
+    tc = st.columns([8, 1, 1, 1])
     if not sel:
-        top_l.title("📅 行事曆")
-    if top_r.button("⚙️", help="設定：課表匯入、匯入 / 匯出、登出"):
-        settings_dialog(events)
-
-with st.container(key="toolbar"):
-    if st.button("➕ 新增"):  # 小按鈕，靠右排列（樣式在 CSS 的 .st-key-toolbar）
+        tc[0].title("📅 行事曆")
+    if tc[1].button("➕ 新增"):
         add_dialog(cur, events)
     on = st.session_state.get("delete_mode", False)
-    if st.button("✅ 結束清除" if on else "🗑 清除", type="primary" if on else "secondary"):
+    if tc[2].button("✅ 結束清除" if on else "🗑 清除", type="primary" if on else "secondary"):
         st.session_state.delete_mode = not on
         st.rerun()
+    if tc[3].button("⚙️", help="設定：課表匯入、匯入 / 匯出、登出"):
+        settings_dialog(events)
 
 pend = st.session_state.pop("pending", None)  # 取出即清除，關掉視窗不會再跳
 if pend:
@@ -927,7 +941,7 @@ if sel:
 
 if st.session_state.get("delete_mode"):
     st.warning("🗑 清除模式：點選日期，進入當日後選擇要清除的事件")
-head = st.container()  # 年月標題（在「檢視」那一排的上方）
+head = st.container(key="headrow")  # 年月標題（在「檢視」那一排的上方）
 with st.container(key="viewrow"):  # 檢視選項在左，上一個 / 今天 / 下一個在同一排的右側
     vc = st.columns([5, 1, 1, 1])
     view = vc[0].radio("檢視", ["月", "週", "清單", "共同空閒"], horizontal=True,
