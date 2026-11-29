@@ -9,11 +9,13 @@ import html
 import io
 import json
 import os
+import re
 import uuid
 from datetime import date, datetime, timedelta
 
 import streamlit as st
 
+from mailer import send_mail
 from schedule_import import PARSERS, decode_bytes, default_semester
 
 st.set_page_config(page_title="行事曆", page_icon="📅", layout="wide")
@@ -31,6 +33,9 @@ HOURS = range(7, 23)
 IMPORT_PREFIX = "tt-"  # 匯入課表產生的事件 id 前綴，重新匯入時用來辨識並取代
 HOLIDAY = "放假"  # 放假標記（整天事件）的分類，不在 CATS 內所以不會出現在新增事件的分類選單
 HOLIDAY_PREFIX = "hol-"
+NOTIFY_OPTS = {"不通知": None, "開始前 10 分鐘": 10, "開始前 30 分鐘": 30, "開始前 1 小時": 60,
+               "開始前 3 小時": 180, "前一天": 1440}  # 值＝提前幾分鐘寄 Email（由 notify.py 排程寄出）
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 CSS = """
 <style>
@@ -51,7 +56,12 @@ CSS = """
 [class*="st-key-cell"]{border:1px solid rgba(128,128,128,.25);border-radius:12px;
     padding:6px 8px;min-height:112px;background:rgba(128,128,128,.04);gap:.2rem}
 [class*="st-key-cellout-"]{opacity:.45}
-[class*="st-key-celltoday-"]{border:2px solid #4F8EF7;background:rgba(79,142,247,.08)}
+[class*="st-key-celltoday-"]{border:3px solid #4F8EF7;background:rgba(79,142,247,.10);
+    box-shadow:0 0 0 3px rgba(79,142,247,.22)}
+.cal th.todayh{outline:3px solid #4F8EF7;outline-offset:-3px;background:rgba(79,142,247,.28)}
+.cal td.today{box-shadow:inset 3px 0 0 #4F8EF7,inset -3px 0 0 #4F8EF7}
+.todaybox{border:3px solid #4F8EF7;border-radius:14px;padding:2px 12px 8px;margin:10px 0;
+    background:rgba(79,142,247,.06)}
 [class*="st-key-cellhol-"]{background:rgba(128,128,128,.22)}
 .cal td.hol{background:rgba(128,128,128,.22)}
 .st-key-topbar [data-testid="stHorizontalBlock"]{flex-wrap:nowrap;align-items:center}
@@ -159,14 +169,20 @@ def login_page():
 def _to_app(r):
     return {"id": r["id"], "title": r["title"], "date": r["date"], "start": r["start_time"][:5],
             "end": r["end_time"][:5], "cat": r["cat"], "repeat": r["repeat"],
-            "until": r.get("repeat_until") or "", "note": r["note"] or ""}
+            "until": r.get("repeat_until") or "", "note": r["note"] or "",
+            "important": bool(r.get("important")), "notify": r.get("notify_min")}
 
 
 def _to_db(e):
-    return {"id": e["id"], "username": st.session_state.user, "title": e["title"], "date": e["date"],
-            "start_time": e["start"], "end_time": e["end"], "cat": e["cat"],
-            "repeat": e.get("repeat", "無"), "repeat_until": e.get("until") or None,
-            "note": e.get("note", "")}
+    row = {"id": e["id"], "username": st.session_state.user, "title": e["title"], "date": e["date"],
+           "start_time": e["start"], "end_time": e["end"], "cat": e["cat"],
+           "repeat": e.get("repeat", "無"), "repeat_until": e.get("until") or None,
+           "note": e.get("note", "")}
+    if e.get("important"):  # 有設才送出，沒執行新版 setup.sql 時舊功能仍可用
+        row["important"] = True
+    if e.get("notify"):
+        row["notify_min"] = int(e["notify"])
+    return row
 
 
 def load_events():
@@ -312,9 +328,10 @@ def conflict_text(conflicts, limit=3):
 
 
 # ---------- CSV 匯入 / 匯出 ----------
-CSV_COLS = ["title", "date", "start", "end", "cat", "repeat", "until", "note"]
+CSV_COLS = ["title", "date", "start", "end", "cat", "repeat", "until", "note", "important", "notify"]
 CSV_ALIAS = {"標題": "title", "日期": "date", "開始": "start", "結束": "end",
-             "分類": "cat", "重複": "repeat", "重複至": "until", "備註": "note"}
+             "分類": "cat", "重複": "repeat", "重複至": "until", "備註": "note",
+             "重要": "important", "通知": "notify"}
 
 
 def export_csv(events):
@@ -323,7 +340,10 @@ def export_csv(events):
     w = csv.DictWriter(buf, fieldnames=CSV_COLS, extrasaction="ignore")
     w.writeheader()
     for e in sorted(events, key=lambda e: (e["date"], e["start"])):
-        w.writerow({k: e.get(k, "") or "" for k in CSV_COLS})
+        row = {k: e.get(k, "") or "" for k in CSV_COLS}
+        row["important"] = "1" if e.get("important") else ""
+        row["notify"] = e.get("notify") or ""
+        w.writerow(row)
     return buf.getvalue().encode("utf-8-sig")
 
 
@@ -376,9 +396,12 @@ def parse_csv(data, existing=()):
             if until and until < d.isoformat():
                 raise ValueError("重複至不可早於日期")
             cat = (row.get("cat") or "").strip()
+            imp = (row.get("important") or "").strip().lower() in ("1", "true", "yes", "y", "是", "⭐")
+            nt = (row.get("notify") or "").strip()
+            notify = int(nt) if nt.isdigit() and int(nt) > 0 else None
             ev = {"title": title, "date": d.isoformat(), "start": s, "end": t,
                   "cat": cat if (cat in CATS or cat == HOLIDAY) else "其他", "repeat": rep, "until": until,
-                  "note": (row.get("note") or "").strip()}
+                  "note": (row.get("note") or "").strip(), "important": imp, "notify": notify}
         except (ValueError, TypeError) as ex:
             errors.append(f"第 {n} 列：{ex}")
             continue
@@ -413,7 +436,7 @@ def chip(e, with_time=True, off=False):
     bg = "#B5B5BA" if off else CATS.get(e["cat"], "#8E8E93")
     extra = ";opacity:.75;text-decoration:line-through" if off else ""
     return (f'<span class="chip" style="background:{bg}{extra}" '
-            f'title="{html.escape(e.get("note", ""))}">{t}{html.escape(e["title"])}</span>')
+            f'title="{html.escape(e.get("note", ""))}">{t}{"⭐ " if e.get("important") else ""}{html.escape(e["title"])}</span>')
 
 
 # ---------- 檢視 ----------
@@ -427,9 +450,28 @@ def event_card(e, off=False):
             if e.get("note") else "")
     return (f"<div class='ev' style='border-left:6px solid {color}{dim}'>"
             f"<div class='ev-t'><div class='s'>{e['start']}</div><div class='e'>{e['end']}</div></div>"
-            f"<div class='ev-b'><div class='ti'>{html.escape(e['title'])}"
+            f"<div class='ev-b'><div class='ti'>{'⭐ ' if e.get('important') else ''}{html.escape(e['title'])}"
             f"<span class='badge' style='background:{color}'>{html.escape(e['cat'])}</span>{rep}</div>"
             f"{note}</div></div>")
+
+
+def important_panel(events):
+    """首頁上方：未來 14 天內標為 ⭐ 重要的事項。"""
+    today, hol, rows = date.today(), holiday_dates(events), []
+    for i in range(14):
+        d = today + timedelta(days=i)
+        if d.isoformat() not in hol:
+            rows += [(d, e) for e in events_on(events, d) if e.get("important")]
+    if not rows:
+        return
+    with st.expander(f"⭐ 近期重要事項（未來 14 天 · {len(rows)} 項）"):
+        out, last = [], None
+        for d, e in rows[:20]:
+            if d != last:
+                out.append(f"<div class='dh'>{d.month}/{d.day}（週{WEEKDAYS[d.weekday()]}）</div>")
+                last = d
+            out.append(event_card(e))
+        st.markdown("".join(out), unsafe_allow_html=True)
 
 
 def month_view(events, cur):
@@ -487,7 +529,8 @@ def week_view(events, cur):
     start = cur - timedelta(days=cur.weekday())
     days = [start + timedelta(days=i) for i in range(7)]
     rows = ["<table class='cal wk'><tr><th></th>" + "".join(
-        f"<th>週{WEEKDAYS[i]}<br>{d.month}/{d.day}</th>" for i, d in enumerate(days)) + "</tr>"]
+        f"<th{' class=todayh' if d == date.today() else ''}>週{WEEKDAYS[i]}<br>{d.month}/{d.day}</th>"
+        for i, d in enumerate(days)) + "</tr>"]
     per_day = {d: events_on(events, d) for d in days}
     hol = holiday_dates(events)
     for h in HOURS:
@@ -513,9 +556,11 @@ def list_view(events, cur):
         evs = events_on(events, d)
         if evs or off:
             found = True
-            st.markdown(f"<div class='dh'>{d.month}/{d.day}（週{WEEKDAYS[d.weekday()]}）"
-                        + ("　🏖 放假" if off else "") + "</div>"
-                        + "".join(event_card(e, off) for e in evs), unsafe_allow_html=True)
+            body = (f"<div class='dh'>{d.month}/{d.day}（週{WEEKDAYS[d.weekday()]}）"
+                    + ("　📍 今天" if d == date.today() else "") + ("　🏖 放假" if off else "") + "</div>"
+                    + "".join(event_card(e, off) for e in evs))
+            st.markdown(f"<div class='todaybox'>{body}</div>" if d == date.today() else body,
+                        unsafe_allow_html=True)
     if not found:
         st.info("本月沒有事件")
 
@@ -667,6 +712,8 @@ def import_panel():
 # ---------- 新增事件 ----------
 @st.dialog("➕ 新增事件")
 def add_dialog(cur, events):
+    if not (get_user(st.session_state.user) or {}).get("email"):
+        st.caption("🔔 想收到 Email 提醒，請先到 ⚙ 設定 → 通知 填寫信箱。")
     with st.form("add", clear_on_submit=True):
         title = st.text_input("標題")
         d = st.date_input("日期", cur)
@@ -677,6 +724,8 @@ def add_dialog(cur, events):
         repeat = st.selectbox("重複（同日期、同時段）", REPEATS)
         until = st.date_input("重複至（可留空＝一直重複）", value=None)
         note = st.text_area("備註", height=70)
+        imp = st.checkbox("⭐ 重要事項")
+        nlabel = st.selectbox("提醒（寄 Email）", list(NOTIFY_OPTS))
         if st.form_submit_button("新增", use_container_width=True, type="primary"):
             if not title.strip():
                 st.error("請輸入標題")
@@ -689,7 +738,7 @@ def add_dialog(cur, events):
                           "date": d.isoformat(), "start": t1.strftime("%H:%M"),
                           "end": t2.strftime("%H:%M"), "cat": cat,
                           "repeat": repeat, "until": until.isoformat() if until else "",
-                          "note": note}
+                          "note": note, "important": imp, "notify": NOTIFY_OPTS[nlabel]}
                 if find_conflicts(new_ev, events):
                     st.session_state.pending = new_ev  # 先警告，等使用者確認
                     st.rerun()
@@ -700,9 +749,11 @@ def add_dialog(cur, events):
 # ---------- 設定（課表匯入、匯入 / 匯出、登出） ----------
 @st.dialog("⚙ 設定", width="large")
 def settings_dialog(events):
-    tab_tt, tab_io = st.tabs(["📥 課表匯入", "⇅ 匯入 / 匯出"])
+    tab_tt, tab_nt, tab_io = st.tabs(["📥 課表匯入", "🔔 通知", "⇅ 匯入 / 匯出"])
     with tab_tt:
         import_panel()
+    with tab_nt:
+        notify_panel()
     with tab_io:
         io_panel(events)
         st.divider()  # 登出放在這一頁最底下
@@ -711,6 +762,36 @@ def settings_dialog(events):
             for k in ("user", "cur", "selected", "pending", "delete_mode"):
                 st.session_state.pop(k, None)
             st.rerun()
+
+
+def notify_panel():
+    user = st.session_state.user
+    saved = (get_user(user) or {}).get("email") or ""
+    st.caption("事件到了「開始前 N 分鐘」會寄信到這個信箱；新增事件時選擇提醒時間即可。")
+    email = st.text_input("通知 Email", saved, placeholder="name@gmail.com")
+    if st.button("儲存 Email", use_container_width=True, type="primary"):
+        email = email.strip()
+        if email and not EMAIL_RE.match(email):
+            st.error("Email 格式不正確")
+            return
+        try:
+            db().table("users").update({"email": email or None}).eq("username", user).execute()
+        except Exception as ex:  # 最常見原因：users 資料表還沒有 email 欄位
+            st.error(f"儲存失敗：請確認已執行 setup.sql 新增 users.email 欄位。（{ex}）")
+            return
+        st.toast("已儲存" if email else "已清除 Email")
+        st.rerun()
+    if saved and "gmail" in st.secrets:
+        if st.button("寄送測試信", use_container_width=True):
+            try:
+                g = st.secrets["gmail"]
+                send_mail(g["user"], g["app_password"], saved, "📅 行事曆測試信",
+                          "收到這封信代表 Gmail 寄信設定正確。")
+                st.success(f"已寄到 {saved}")
+            except Exception as ex:
+                st.error(f"寄送失敗：{ex}")
+    elif saved:
+        st.caption("（要使用「寄送測試信」需在 Streamlit Secrets 加入 [gmail]，見 NOTIFY_SETUP.md）")
 
 
 def io_panel(events):
@@ -814,4 +895,5 @@ if vc[3].button("下一個 ▶", use_container_width=True):
         (cur.replace(day=28) + timedelta(days=4)).replace(day=1)
     st.rerun()
 
+important_panel(events)
 {"月": month_view, "週": week_view, "清單": list_view}[view](events, cur)

@@ -1,0 +1,96 @@
+"""行事曆通知排程：由 GitHub Actions 每 10 分鐘執行一次（.github/workflows/notify.yml）。
+找出「開始前 N 分鐘」落在現在這個時間點的事件，寄 Email 給該帳號登記的信箱。
+環境變數：SUPABASE_URL、SUPABASE_KEY（service_role）、GMAIL_USER、GMAIL_APP_PASSWORD
+"""
+import calendar
+import os
+import sys
+from datetime import date, datetime, time, timedelta, timezone
+
+from supabase import create_client
+
+from mailer import send_mail
+
+TZ = timezone(timedelta(hours=8))  # 台灣時間（無日光節約時間）
+HOLIDAY = "放假"
+WEEKDAYS = "一二三四五六日"
+
+
+def occurs_on(e, day):
+    """與 app.py 的 occurs_on 相同邏輯：事件 e 是否在 day 這天出現。"""
+    d0 = date.fromisoformat(e["date"])
+    if day < d0:
+        return False
+    if e.get("repeat_until") and day > date.fromisoformat(e["repeat_until"]):
+        return False
+    if day == d0:
+        return True
+    rep = e.get("repeat") or "無"
+    last = calendar.monthrange(day.year, day.month)[1]
+    if rep == "每天":
+        return True
+    if rep == "每週":
+        return (day - d0).days % 7 == 0
+    if rep == "每月":
+        return day.day == min(d0.day, last)
+    if rep == "每年":
+        return day.month == d0.month and day.day == min(d0.day, last)
+    return False
+
+
+def lead_text(m):
+    if m >= 1440 and m % 1440 == 0:
+        return f"{m // 1440} 天後"
+    if m >= 60 and m % 60 == 0:
+        return f"{m // 60} 小時後"
+    return f"{m} 分鐘後"
+
+
+def main():
+    now = datetime.now(TZ).replace(tzinfo=None)
+    sb = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
+    gmail_user, gmail_pw = os.environ["GMAIL_USER"], os.environ["GMAIL_APP_PASSWORD"]
+
+    emails = {u["username"]: u["email"] for u in
+              sb.table("users").select("username,email").execute().data if u.get("email")}
+    events = sb.table("events").select("*").gt("notify_min", 0).execute().data
+    holidays = {}
+    for h in sb.table("events").select("username,date").eq("cat", HOLIDAY).execute().data:
+        holidays.setdefault(h["username"], set()).add(h["date"])
+
+    sent = failed = 0
+    for e in events:
+        to = emails.get(e["username"])
+        if not to or e.get("cat") == HOLIDAY:
+            continue
+        for k in range(3):  # 今天、明天、後天（提醒最久提前 1 天）
+            d = now.date() + timedelta(days=k)
+            if d.isoformat() in holidays.get(e["username"], ()) or not occurs_on(e, d):
+                continue
+            start = datetime.combine(d, time.fromisoformat(e["start_time"][:5]))
+            if not (start - timedelta(minutes=e["notify_min"]) <= now < start):
+                continue
+            if e.get("notified_for") and e["notified_for"] >= d.isoformat():
+                continue  # 這一天的這個事件已經通知過
+            star = "⭐ " if e.get("important") else ""
+            subject = f"⏰ {star}{e['title']}（{d.month}/{d.day} {e['start_time'][:5]}）"
+            body = (f"{star}{e['title']}\n"
+                    f"時間：{d.year}/{d.month}/{d.day}（週{WEEKDAYS[d.weekday()]}）"
+                    f" {e['start_time'][:5]}–{e['end_time'][:5]}\n"
+                    f"分類：{e['cat']}　（{lead_text(e['notify_min'])}開始）\n")
+            if e.get("note"):
+                body += f"備註：{e['note']}\n"
+            try:
+                send_mail(gmail_user, gmail_pw, to, subject, body)
+                sb.table("events").update({"notified_for": d.isoformat()}).eq("id", e["id"]).execute()
+                sent += 1
+            except Exception as ex:  # 單一封失敗不影響其他人，最後讓 Action 顯示失敗
+                failed += 1
+                print(f"寄送失敗 {e['id']}: {ex}", file=sys.stderr)
+    print(f"{now:%Y-%m-%d %H:%M} 寄出 {sent} 封，失敗 {failed} 封")
+    if failed:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
