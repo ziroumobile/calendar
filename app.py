@@ -170,7 +170,8 @@ def _to_app(r):
     return {"id": r["id"], "title": r["title"], "date": r["date"], "start": r["start_time"][:5],
             "end": r["end_time"][:5], "cat": r["cat"], "repeat": r["repeat"],
             "until": r.get("repeat_until") or "", "note": r["note"] or "",
-            "important": bool(r.get("important")), "notify": r.get("notify_min")}
+            "important": bool(r.get("important")), "notify": r.get("notify_min"),
+            "exdates": r.get("exdates") or ""}
 
 
 def _to_db(e):
@@ -182,6 +183,8 @@ def _to_db(e):
         row["important"] = True
     if e.get("notify"):
         row["notify_min"] = int(e["notify"])
+    if e.get("exdates"):
+        row["exdates"] = e["exdates"]
     return row
 
 
@@ -196,6 +199,13 @@ def add_event(e):
 
 def delete_event(eid):
     db().table("events").delete().eq("id", eid).eq("username", st.session_state.user).execute()
+
+
+def delete_occurrence(e, day):
+    """重複事件只刪除 day 這一天（記在 exdates，其他天不受影響）。"""
+    ex = {x for x in (e.get("exdates") or "").split(",") if x} | {day.isoformat()}
+    db().table("events").update({"exdates": ",".join(sorted(ex))}) \
+        .eq("id", e["id"]).eq("username", st.session_state.user).execute()
 
 
 def replace_events(events):
@@ -238,6 +248,8 @@ def occurs_on(e, day):
     if day < d0:
         return False
     if e.get("until") and day > date.fromisoformat(e["until"]):
+        return False
+    if day.isoformat() in (e.get("exdates") or "").split(","):  # 單獨刪除的那幾天
         return False
     if day == d0:
         return True
@@ -328,10 +340,10 @@ def conflict_text(conflicts, limit=3):
 
 
 # ---------- CSV 匯入 / 匯出 ----------
-CSV_COLS = ["title", "date", "start", "end", "cat", "repeat", "until", "note", "important", "notify"]
+CSV_COLS = ["title", "date", "start", "end", "cat", "repeat", "until", "note", "important", "notify", "exdates"]
 CSV_ALIAS = {"標題": "title", "日期": "date", "開始": "start", "結束": "end",
              "分類": "cat", "重複": "repeat", "重複至": "until", "備註": "note",
-             "重要": "important", "通知": "notify"}
+             "重要": "important", "通知": "notify", "例外日期": "exdates"}
 
 
 def export_csv(events):
@@ -399,9 +411,10 @@ def parse_csv(data, existing=()):
             imp = (row.get("important") or "").strip().lower() in ("1", "true", "yes", "y", "是", "⭐")
             nt = (row.get("notify") or "").strip()
             notify = int(nt) if nt.isdigit() and int(nt) > 0 else None
+            exd = ",".join(_date(x).isoformat() for x in (row.get("exdates") or "").split(",") if x.strip())
             ev = {"title": title, "date": d.isoformat(), "start": s, "end": t,
                   "cat": cat if (cat in CATS or cat == HOLIDAY) else "其他", "repeat": rep, "until": until,
-                  "note": (row.get("note") or "").strip(), "important": imp, "notify": notify}
+                  "note": (row.get("note") or "").strip(), "important": imp, "notify": notify, "exdates": exd}
         except (ValueError, TypeError) as ex:
             errors.append(f"第 {n} 列：{ex}")
             continue
@@ -519,10 +532,18 @@ def day_view(events, d):
     st.warning("清除模式：請選擇要清除的事件")
     for e in evs:
         st.markdown(event_card(e, off), unsafe_allow_html=True)
-        series = e.get("repeat", "無") != "無"
-        if st.button("🗑 刪除整個重複系列" if series else "🗑 刪除", key=f"del-{e['id']}"):
-            delete_event(e["id"])
-            st.rerun()
+        if e.get("repeat", "無") == "無":
+            if st.button("🗑 刪除", key=f"del-{e['id']}"):
+                delete_event(e["id"])
+                st.rerun()
+        else:
+            b1, b2 = st.columns(2)
+            if b1.button("🗑 只刪除這天", key=f"delone-{e['id']}", use_container_width=True):
+                delete_occurrence(e, d)
+                st.rerun()
+            if b2.button("🗑 刪除整個重複系列", key=f"del-{e['id']}", use_container_width=True):
+                delete_event(e["id"])
+                st.rerun()
 
 
 def week_view(events, cur):

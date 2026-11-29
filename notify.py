@@ -23,6 +23,8 @@ def occurs_on(e, day):
         return False
     if e.get("repeat_until") and day > date.fromisoformat(e["repeat_until"]):
         return False
+    if day.isoformat() in (e.get("exdates") or "").split(","):  # 單獨刪除的那幾天
+        return False
     if day == d0:
         return True
     rep = e.get("repeat") or "無"
