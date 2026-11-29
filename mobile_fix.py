@@ -28,7 +28,9 @@ MOBILE_CSS = f"""
   .st-key-topbar button p {{font-size:12px !important;white-space:nowrap}}
   .st-key-topbar [data-testid="stColumn"]:last-child button p {{font-size:20px !important}}
   .st-key-viewrow button p {{font-size:13px !important;white-space:nowrap}}
-  .block-container {{padding-left:.5rem !important;padding-right:.5rem !important}}
+  .block-container {{padding:2.6rem .5rem .5rem !important}}
+  .block-container > [data-testid="stVerticalBlock"] {{gap:.4rem !important}}
+  .st-key-topbar h1 {{padding:0 !important;margin:0 !important}}
   .wd {{font-size:11px;padding:4px 0;border-radius:6px}}
   [class*="st-key-cell"] {{padding:2px !important;height:auto !important;min-height:78px !important;overflow:visible !important;border-radius:6px !important;gap:0 !important}}
   .dv {{display:none !important}} .mv {{display:block !important}}

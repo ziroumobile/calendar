@@ -926,7 +926,11 @@ sel = st.session_state.get("selected")
 # 標題 + 新增 + 清除 + 設定 全部放在同一排，省下垂直空間
 with st.container(key="topbar"):
     tc = st.columns([8, 1, 1, 1])
-    if not sel:
+    if sel:
+        if tc[0].button("← 返回"):
+            st.session_state.selected = None
+            st.rerun()
+    else:
         tc[0].title("📅 行事曆")
     if tc[1].button("➕ 新增"):
         add_dialog(cur, events)
@@ -942,9 +946,6 @@ if pend:
     confirm_dialog(pend, conflict_text(find_conflicts(pend, events)))
 
 if sel:
-    if st.button("← 返回"):
-        st.session_state.selected = None
-        st.rerun()
     day_view(events, sel)
     st.stop()
 
