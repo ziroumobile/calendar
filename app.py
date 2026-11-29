@@ -54,7 +54,11 @@ CSS = """
 [class*="st-key-celltoday-"]{border:2px solid #4F8EF7;background:rgba(79,142,247,.08)}
 [class*="st-key-cellhol-"]{background:rgba(128,128,128,.22)}
 .cal td.hol{background:rgba(128,128,128,.22)}
-.st-key-topbar button{min-height:2.7rem}
+.st-key-topbar [data-testid="stHorizontalBlock"]{flex-wrap:nowrap;align-items:center}
+.st-key-topbar [data-testid="stColumn"]:first-child{flex:1 1 auto !important;width:auto !important}
+.st-key-topbar [data-testid="stColumn"]:last-child{flex:0 0 auto !important;width:auto !important;min-width:0 !important;
+    display:flex;justify-content:flex-end}
+.st-key-topbar button{min-height:2.7rem;min-width:2.7rem;padding:0 .6rem}
 .st-key-topbar button p{font-size:27px;line-height:1}
 .st-key-toolbar{display:flex;flex-direction:row !important;justify-content:flex-end;flex-wrap:nowrap;gap:.5rem}
 .st-key-toolbar > *{width:auto !important;flex:0 0 auto !important}
@@ -763,7 +767,7 @@ with st.container(key="topbar"):
     top_l, top_r = st.columns([8, 1])
     if not sel:
         top_l.title("📅 行事曆")
-    if top_r.button("⚙️", use_container_width=True, help="設定：課表匯入、匯入 / 匯出、登出"):
+    if top_r.button("⚙️", help="設定：課表匯入、匯入 / 匯出、登出"):
         settings_dialog(events)
 
 with st.container(key="toolbar"):
