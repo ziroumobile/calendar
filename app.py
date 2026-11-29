@@ -11,7 +11,7 @@ import json
 import os
 import re
 import uuid
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 import streamlit as st
 
@@ -19,6 +19,13 @@ from mailer import send_mail
 from schedule_import import PARSERS, decode_bytes, default_semester
 
 st.set_page_config(page_title="行事曆", page_icon="📅", layout="wide")
+
+
+def tw_today():
+    """台灣的『今天』。Streamlit Cloud 伺服器是 UTC 時區，直接用 date.today() 會慢 8 小時
+    （台灣 00:00–08:00 會顯示成前一天）。"""
+    return datetime.now(timezone(timedelta(hours=8))).date()
+
 
 CATS = {
     "課程": "#4F8EF7",
@@ -290,7 +297,7 @@ def is_hidden(e, day):
 
 def events_on(events, day, hidden=False):
     """當天出現的事件（放假標記本身不算）。放假日的事件仍會回傳，畫面上以灰底顯示。
-    被「隱藏這天」的事件預設不回傳（所以不顯示、也不算有事）；hidden=True 時只回傳被隱藏的。"""
+    被「隱藏此事件」的事件預設不回傳（所以不顯示、也不算有事）；hidden=True 時只回傳被隱藏的。"""
     return sorted((e for e in events if e.get("cat") != HOLIDAY and occurs_on(e, day)
                    and is_hidden(e, day) == hidden), key=lambda e: e["start"])
 
@@ -486,7 +493,7 @@ def event_card(e, off=False):
 
 def important_panel(events):
     """首頁上方：未來 14 天內標為 ⭐ 重要的事項。"""
-    today, hol, rows = date.today(), holiday_dates(events), []
+    today, hol, rows = tw_today(), holiday_dates(events), []
     for i in range(14):
         d = today + timedelta(days=i)
         if d.isoformat() not in hol:
@@ -510,7 +517,7 @@ def month_view(events, cur):
     for week in calendar.Calendar(0).monthdatescalendar(cur.year, cur.month):
         for col, d in zip(st.columns(7), week):
             off = d.isoformat() in hol
-            kind = ("celltoday" if d == date.today() else "cellhol" if off
+            kind = ("celltoday" if d == tw_today() else "cellhol" if off
                     else "cellout" if d.month != cur.month else "cell")
             with col, st.container(key=f"{kind}-{d.isoformat()}"):
                 label = f"{d.month}/{d.day}" if (d.month != cur.month or d.day == 1) else str(d.day)
@@ -548,7 +555,7 @@ def day_view(events, d):
     for e in evs:
         st.markdown(event_card(e, off), unsafe_allow_html=True)
         if not delete_mode:
-            if st.button("🙈 隱藏這天", key=f"hide-{e['id']}"):
+            if st.button("🙈 隱藏此事件", key=f"hide-{e['id']}"):
                 set_hidden(e, d, True)
                 st.rerun()
         elif e.get("repeat", "無") == "無":
@@ -577,7 +584,7 @@ def week_view(events, cur):
     start = cur - timedelta(days=cur.weekday())
     days = [start + timedelta(days=i) for i in range(7)]
     rows = ["<table class='cal wk'><tr><th></th>" + "".join(
-        f"<th{' class=todayh' if d == date.today() else ''}>週{WEEKDAYS[i]}<br>{d.month}/{d.day}</th>"
+        f"<th{' class=todayh' if d == tw_today() else ''}>週{WEEKDAYS[i]}<br>{d.month}/{d.day}</th>"
         for i, d in enumerate(days)) + "</tr>"]
     per_day = {d: events_on(events, d) for d in days}
     hol = holiday_dates(events)
@@ -588,7 +595,7 @@ def week_view(events, cur):
                    if int(e["start"][:2]) <= h < max(int(e["end"][:2]) + (e["end"][3:] != "00"),
                                                       int(e["start"][:2]) + 1)]
             off = d.isoformat() in hol
-            cls = ("today" if d == date.today() else "") + (" hol" if off else "")
+            cls = ("today" if d == tw_today() else "") + (" hol" if off else "")
             rows.append(f"<td class='{cls}'>{''.join(chip(e, False, off) for e in hit)}</td>")
         rows.append("</tr>")
     rows.append("</table>")
@@ -605,9 +612,9 @@ def list_view(events, cur):
         if evs or off:
             found = True
             body = (f"<div class='dh'>{d.month}/{d.day}（週{WEEKDAYS[d.weekday()]}）"
-                    + ("　📍 今天" if d == date.today() else "") + ("　🏖 放假" if off else "") + "</div>"
+                    + ("　📍 今天" if d == tw_today() else "") + ("　🏖 放假" if off else "") + "</div>"
                     + "".join(event_card(e, off) for e in evs))
-            st.markdown(f"<div class='todaybox'>{body}</div>" if d == date.today() else body,
+            st.markdown(f"<div class='todaybox'>{body}</div>" if d == tw_today() else body,
                         unsafe_allow_html=True)
     if not found:
         st.info("本月沒有事件")
@@ -669,7 +676,7 @@ def free_time_view(my_events):
         return
 
     c1, c2, c3 = st.columns(3)
-    dr = c1.date_input("日期範圍", value=(date.today(), date.today() + timedelta(days=6)))
+    dr = c1.date_input("日期範圍", value=(tw_today(), tw_today() + timedelta(days=6)))
     w1 = c2.time_input("每天最早", datetime.strptime("08:00", "%H:%M").time())
     w2 = c2.time_input("每天最晚", datetime.strptime("22:00", "%H:%M").time())
     min_len = c3.selectbox("最短空檔（分鐘）", [30, 60, 90, 120, 180], index=1)
@@ -750,7 +757,7 @@ def import_panel():
         except Exception as ex:  # 最常見原因：events 資料表還沒有 repeat_until 欄位
             st.error(f"匯入失敗：請確認 Supabase 的 events 資料表有 repeat_until 欄位。（{ex}）")
             return
-        today = date.today()
+        today = tw_today()
         if not start <= today <= end:
             st.session_state.cur = start
         st.toast(f"已匯入 {n_course} 門課")
@@ -883,7 +890,7 @@ if "user" not in st.session_state:
 
 events = load_events()
 if "cur" not in st.session_state:
-    st.session_state.cur = date.today()
+    st.session_state.cur = tw_today()
 cur = st.session_state.cur
 
 st.markdown(CSS, unsafe_allow_html=True)
@@ -936,7 +943,7 @@ if vc[1].button("◀ 上一個", use_container_width=True):
         (cur.replace(day=1) - timedelta(days=1)).replace(day=1)
     st.rerun()
 if vc[2].button("今天", use_container_width=True):
-    st.session_state.cur = date.today()
+    st.session_state.cur = tw_today()
     st.rerun()
 if vc[3].button("下一個 ▶", use_container_width=True):
     st.session_state.cur = (cur + timedelta(days=step)) if step else \

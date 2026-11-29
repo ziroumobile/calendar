@@ -5,7 +5,7 @@ sessions 每筆格式：
     {"code", "name", "teacher", "room", "weekday"(0=週一…6=週日), "start"("HH:MM"), "end"("HH:MM")}
 """
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from html.parser import HTMLParser
 
 PERIOD_ORDER = list("1234N56789ABCD")  # 北科大節次順序
@@ -128,7 +128,7 @@ def default_semester(meta):
         y = meta["year"] + 1911 + (0 if meta["sem"] == 1 else 1)
         anchor = date(y, 9, 8) if meta["sem"] == 1 else date(y, 2, 16)
     else:
-        anchor = date.today()
+        anchor = datetime.now(timezone(timedelta(hours=8))).date()  # 台灣日期（伺服器是 UTC）
     start = anchor + timedelta(days=(0 - anchor.weekday()) % 7)  # 該日起第一個週一
     return start, start + timedelta(weeks=18) - timedelta(days=1)
 
