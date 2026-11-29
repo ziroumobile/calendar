@@ -110,8 +110,7 @@ CSS = """
 [class*="st-key-cell"] [data-testid="stMarkdownContainer"]{overflow:visible !important}
 .chip{margin:1px 0}
 .mv{display:none}
-.wd{margin-bottom:6px}
-[data-testid="stMarkdownContainer"]:has(.ev){padding-bottom:8px}
+[data-testid="stMarkdownContainer"]:has(> .wd, > .ev, > .dayhead){padding-bottom:1rem}
 .wd{padding:3px 0;position:relative;z-index:1}
 .wk td{height:clamp(24px,calc((100vh - 360px)/16),40px)}
 }
