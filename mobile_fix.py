@@ -30,7 +30,7 @@ MOBILE_CSS = f"""
   .st-key-viewrow button p {{font-size:13px !important;white-space:nowrap}}
   .block-container {{padding-left:.5rem !important;padding-right:.5rem !important}}
   .wd {{font-size:11px;padding:4px 0;border-radius:6px}}
-  [class*="st-key-cell"] {{padding:2px !important;height:74px !important;min-height:0 !important;overflow:hidden;border-radius:6px !important;gap:0 !important}}
+  [class*="st-key-cell"] {{padding:2px !important;height:auto !important;min-height:78px !important;overflow:visible !important;border-radius:6px !important;gap:0 !important}}
   .dv {{display:none !important}} .mv {{display:block !important}}
   .chip {{font-size:10px !important;padding:1px 3px !important;margin:1px 0 !important}}
   [class*="st-key-celltoday-"] {{border-width:1px !important}}

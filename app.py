@@ -104,8 +104,10 @@ CSS = """
 .st-key-headrow h3{font-size:1.35rem !important;padding:0 !important;margin:0 !important}
 .st-key-monthgrid{gap:.3rem !important}
 .st-key-monthgrid [data-testid="stHorizontalBlock"]{gap:.3rem !important}
-[class*="st-key-cell"]{height:104px;min-height:0 !important;
-    overflow:hidden;padding:3px 6px !important}
+[class*="st-key-cell"]{height:auto !important;min-height:112px !important;
+    overflow:visible;padding:3px 6px !important}
+[class*="st-key-cell"] > *{flex-shrink:0 !important}
+[class*="st-key-cell"] [data-testid="stMarkdownContainer"]{overflow:visible !important}
 .chip{margin:1px 0}
 .mv{display:none}
 .wd{padding:3px 0}
