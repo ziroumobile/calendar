@@ -74,41 +74,41 @@ CSS = """
 .st-key-topbar [data-testid="stHorizontalBlock"]{flex-wrap:nowrap;align-items:center;gap:.4rem}
 .st-key-topbar [data-testid="stColumn"]:first-child{flex:1 1 auto !important;width:auto !important}
 .st-key-topbar [data-testid="stColumn"]:not(:first-child){flex:0 0 auto !important;width:auto !important;min-width:0 !important}
-.st-key-topbar h1{font-size:1.4rem;padding:0}
-.st-key-topbar button{min-height:1.9rem;padding:0 .6rem}
-.st-key-topbar button p{font-size:12px;white-space:nowrap}
+.st-key-topbar h1{font-size:1.8rem;padding:0}
+.st-key-topbar button{min-height:2.2rem;padding:0 .7rem}
+.st-key-topbar button p{font-size:13px;white-space:nowrap}
 .st-key-topbar [data-testid="stColumn"]:last-child button{min-width:2.5rem;padding:0 .5rem}
-.st-key-topbar [data-testid="stColumn"]:last-child button p{font-size:20px;line-height:1}
+.st-key-topbar [data-testid="stColumn"]:last-child button p{font-size:24px;line-height:1}
 [class*="st-key-cell"] button{border:none;background:transparent;box-shadow:none;
     min-height:1.7rem;padding:0 .3rem;justify-content:flex-start;width:auto}
 [class*="st-key-cell"] button p{font-weight:700;font-size:15px}
 [class*="st-key-cell"] button:hover{background:rgba(79,142,247,.15)}
 [class*="st-key-celltoday-"] button p{color:#4F8EF7}
 .dayhead{display:flex;align-items:center;gap:16px;margin:6px 0 14px}
-.dayhead .dn{font-size:36px;font-weight:800;line-height:1;color:#4F8EF7}
+.dayhead .dn{font-size:48px;font-weight:800;line-height:1;color:#4F8EF7}
 .dayhead .dw{font-size:18px;font-weight:600}
 .dayhead .dc{font-size:13px;opacity:.6}
 .dh{font-weight:700;margin:18px 0 4px;font-size:15px}
-.ev{display:flex;gap:16px;align-items:center;padding:12px 16px;margin:10px 0;border-radius:12px;
+.ev{display:flex;gap:12px;align-items:center;padding:5px 12px;margin:4px 0;border-radius:10px;
     background:rgba(128,128,128,.07);border:1px solid rgba(128,128,128,.18)}
-.ev-t{min-width:64px;text-align:center}
-.ev-t .s{font-size:20px;font-weight:700}
-.ev-t .e{font-size:12px;opacity:.6}
+.ev-t{min-width:52px;text-align:center}
+.ev-t .s{font-size:16px;font-weight:700}
+.ev-t .e{font-size:11px;opacity:.6}
 .ev-b{flex:1}
-.ev .ti{font-size:16px;font-weight:600}
-.ev .badge{color:#fff;font-size:11px;font-weight:500;border-radius:999px;padding:1px 9px;margin-left:8px}
-.ev .no{font-size:13px;opacity:.7;margin-top:4px}
+.ev .ti{font-size:14px;font-weight:600}
+.ev .badge{color:#fff;font-size:10px;font-weight:500;border-radius:999px;padding:0 7px;margin-left:6px}
+.ev .no{font-size:12px;opacity:.7;margin-top:1px;line-height:1.3}
 @media (min-width:641px){  /* 電腦版：月 / 週檢視縮成一頁，不用捲動就看得到今天 */
 .block-container{padding-top:3rem !important;padding-bottom:.5rem !important}
 .block-container > [data-testid="stVerticalBlock"]{gap:.5rem !important}
-.st-key-headrow h3{font-size:1.1rem !important;padding:0 !important;margin:0 !important}
+.st-key-headrow h3{font-size:1.35rem !important;padding:0 !important;margin:0 !important}
 .st-key-monthgrid{gap:.3rem !important}
 .st-key-monthgrid [data-testid="stHorizontalBlock"]{gap:.3rem !important}
-[class*="st-key-cell"]{height:auto !important;min-height:96px !important;
+[class*="st-key-cell"]{height:auto !important;min-height:112px !important;
     overflow:visible;padding:3px 6px !important}
 [class*="st-key-cell"] > *{flex-shrink:0 !important}
 [class*="st-key-cell"] [data-testid="stMarkdownContainer"]{overflow:visible !important}
-.chip{margin:1px 0;font-size:10px;padding:1px 5px}
+.chip{margin:1px 0}
 .mv{display:none}
 .wd{padding:3px 0}
 .wk td{height:clamp(24px,calc((100vh - 360px)/16),40px)}
