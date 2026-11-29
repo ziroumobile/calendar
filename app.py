@@ -171,7 +171,7 @@ def _to_app(r):
             "end": r["end_time"][:5], "cat": r["cat"], "repeat": r["repeat"],
             "until": r.get("repeat_until") or "", "note": r["note"] or "",
             "important": bool(r.get("important")), "notify": r.get("notify_min"),
-            "exdates": r.get("exdates") or ""}
+            "exdates": r.get("exdates") or "", "hidden": r.get("hidden_dates") or ""}
 
 
 def _to_db(e):
@@ -185,6 +185,8 @@ def _to_db(e):
         row["notify_min"] = int(e["notify"])
     if e.get("exdates"):
         row["exdates"] = e["exdates"]
+    if e.get("hidden"):
+        row["hidden_dates"] = e["hidden"]
     return row
 
 
@@ -205,6 +207,14 @@ def delete_occurrence(e, day):
     """重複事件只刪除 day 這一天（記在 exdates，其他天不受影響）。"""
     ex = {x for x in (e.get("exdates") or "").split(",") if x} | {day.isoformat()}
     db().table("events").update({"exdates": ",".join(sorted(ex))}) \
+        .eq("id", e["id"]).eq("username", st.session_state.user).execute()
+
+
+def set_hidden(e, day, hide):
+    """隱藏 / 取消隱藏事件在 day 這一天（事件本身還在，可隨時恢復）。"""
+    days = {x for x in (e.get("hidden") or "").split(",") if x}
+    (days.add if hide else days.discard)(day.isoformat())
+    db().table("events").update({"hidden_dates": ",".join(sorted(days)) or None}) \
         .eq("id", e["id"]).eq("username", st.session_state.user).execute()
 
 
@@ -274,10 +284,15 @@ def is_holiday(events, day):
     return day.isoformat() in holiday_dates(events)
 
 
-def events_on(events, day):
-    """當天出現的事件（放假標記本身不算）。放假日的事件仍會回傳，畫面上以灰底顯示。"""
-    return sorted((e for e in events if e.get("cat") != HOLIDAY and occurs_on(e, day)),
-                  key=lambda e: e["start"])
+def is_hidden(e, day):
+    return day.isoformat() in (e.get("hidden") or "").split(",")
+
+
+def events_on(events, day, hidden=False):
+    """當天出現的事件（放假標記本身不算）。放假日的事件仍會回傳，畫面上以灰底顯示。
+    被「隱藏這天」的事件預設不回傳（所以不顯示、也不算有事）；hidden=True 時只回傳被隱藏的。"""
+    return sorted((e for e in events if e.get("cat") != HOLIDAY and occurs_on(e, day)
+                   and is_hidden(e, day) == hidden), key=lambda e: e["start"])
 
 
 def busy_on(events, day):
@@ -340,10 +355,10 @@ def conflict_text(conflicts, limit=3):
 
 
 # ---------- CSV 匯入 / 匯出 ----------
-CSV_COLS = ["title", "date", "start", "end", "cat", "repeat", "until", "note", "important", "notify", "exdates"]
+CSV_COLS = ["title", "date", "start", "end", "cat", "repeat", "until", "note", "important", "notify", "exdates", "hidden"]
 CSV_ALIAS = {"標題": "title", "日期": "date", "開始": "start", "結束": "end",
              "分類": "cat", "重複": "repeat", "重複至": "until", "備註": "note",
-             "重要": "important", "通知": "notify", "例外日期": "exdates"}
+             "重要": "important", "通知": "notify", "例外日期": "exdates", "隱藏日期": "hidden"}
 
 
 def export_csv(events):
@@ -412,9 +427,10 @@ def parse_csv(data, existing=()):
             nt = (row.get("notify") or "").strip()
             notify = int(nt) if nt.isdigit() and int(nt) > 0 else None
             exd = ",".join(_date(x).isoformat() for x in (row.get("exdates") or "").split(",") if x.strip())
+            hid = ",".join(_date(x).isoformat() for x in (row.get("hidden") or "").split(",") if x.strip())
             ev = {"title": title, "date": d.isoformat(), "start": s, "end": t,
                   "cat": cat if (cat in CATS or cat == HOLIDAY) else "其他", "repeat": rep, "until": until,
-                  "note": (row.get("note") or "").strip(), "important": imp, "notify": notify, "exdates": exd}
+                  "note": (row.get("note") or "").strip(), "important": imp, "notify": notify, "exdates": exd, "hidden": hid}
         except (ValueError, TypeError) as ex:
             errors.append(f"第 {n} 列：{ex}")
             continue
@@ -523,16 +539,19 @@ def day_view(events, d):
         else:
             set_holidays([d], events)
         st.rerun()
+    hid = events_on(events, d, hidden=True)
+    delete_mode = st.session_state.get("delete_mode")
+    if delete_mode and evs:
+        st.warning("清除模式：請選擇要清除的事件")
     if not evs:
-        st.info("這天沒有行程")
-        return
-    if not st.session_state.get("delete_mode"):
-        st.markdown("".join(event_card(e, off) for e in evs), unsafe_allow_html=True)
-        return
-    st.warning("清除模式：請選擇要清除的事件")
+        st.info("這天沒有行程" + ("（有事件被隱藏，見下方）" if hid else ""))
     for e in evs:
         st.markdown(event_card(e, off), unsafe_allow_html=True)
-        if e.get("repeat", "無") == "無":
+        if not delete_mode:
+            if st.button("🙈 隱藏這天", key=f"hide-{e['id']}"):
+                set_hidden(e, d, True)
+                st.rerun()
+        elif e.get("repeat", "無") == "無":
             if st.button("🗑 刪除", key=f"del-{e['id']}"):
                 delete_event(e["id"])
                 st.rerun()
@@ -544,6 +563,14 @@ def day_view(events, d):
             if b2.button("🗑 刪除整個重複系列", key=f"del-{e['id']}", use_container_width=True):
                 delete_event(e["id"])
                 st.rerun()
+    if hid:
+        with st.expander(f"🙈 已隱藏的事件（{len(hid)}）"):
+            st.caption("隱藏只影響這一天：不顯示、不算有事、也不會寄通知；事件本身還在。")
+            for e in hid:
+                st.markdown(event_card(e, True), unsafe_allow_html=True)
+                if st.button("👁 取消隱藏", key=f"unhide-{e['id']}"):
+                    set_hidden(e, d, False)
+                    st.rerun()
 
 
 def week_view(events, cur):

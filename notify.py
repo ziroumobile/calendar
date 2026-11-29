@@ -69,6 +69,8 @@ def main():
             d = now.date() + timedelta(days=k)
             if d.isoformat() in holidays.get(e["username"], ()) or not occurs_on(e, d):
                 continue
+            if d.isoformat() in (e.get("hidden_dates") or "").split(","):  # 當天被隱藏就不通知
+                continue
             start = datetime.combine(d, time.fromisoformat(e["start_time"][:5]))
             if not (start - timedelta(minutes=e["notify_min"]) <= now < start):
                 continue
