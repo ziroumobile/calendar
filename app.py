@@ -104,9 +104,10 @@ CSS = """
 .st-key-headrow h3{font-size:1.35rem !important;padding:0 !important;margin:0 !important}
 .st-key-monthgrid{gap:.3rem !important}
 .st-key-monthgrid [data-testid="stHorizontalBlock"]{gap:.3rem !important}
-[class*="st-key-cell"]{height:clamp(72px,calc((100vh - 340px)/6),150px);min-height:0 !important;
+[class*="st-key-cell"]{height:104px;min-height:0 !important;
     overflow:hidden;padding:3px 6px !important}
 .chip{margin:1px 0}
+.mv{display:none}
 .wd{padding:3px 0}
 .wk td{height:clamp(24px,calc((100vh - 360px)/16),40px)}
 }
@@ -525,6 +526,13 @@ def month_view(events, cur):
         _month_grid(events, cur)
 
 
+def _fit(items, n):
+    """固定顯示 n 行：超過時顯示 n-1 項 + 「+k 更多」。"""
+    if len(items) <= n:
+        return "".join(items)
+    return "".join(items[:n - 1]) + f"<span class='more'>+{len(items) - n + 1} 更多</span>"
+
+
 def _month_grid(events, cur):
     hol = holiday_dates(events)
     for c, w in zip(st.columns(7), WEEKDAYS):
@@ -541,10 +549,9 @@ def _month_grid(events, cur):
                     st.session_state.cur = d
                     st.rerun()
                 evs = events_on(events, d)
-                html_ = ("<span class='more'>🏖 放假</span>" if off else "") + "".join(chip(e, off=off) for e in evs[:3])
-                if len(evs) > 3:
-                    html_ += f"<span class='more'>+{len(evs) - 3} 更多</span>"
-                st.markdown(html_, unsafe_allow_html=True)
+                items = (["<span class='more'>🏖 放假</span>"] if off else []) + [chip(e, off=off) for e in evs]
+                st.markdown(f"<div class='dv'>{_fit(items, 3)}</div><div class='mv'>{_fit(items, 2)}</div>",
+                            unsafe_allow_html=True)
 
 
 def day_view(events, d):
