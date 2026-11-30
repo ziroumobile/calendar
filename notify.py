@@ -82,7 +82,9 @@ def main():
             if d.isoformat() in (e.get("hidden_dates") or "").split(","):  # 當天被隱藏就不通知
                 continue
             start = datetime.combine(d, time.fromisoformat(e["start_time"][:5]))
-            if not (start - timedelta(minutes=e["notify_min"]) <= now < start):
+            end = datetime.combine(d, time.fromisoformat(e["end_time"][:5]))
+            # GitHub 排程常延遲，所以只要「已到提醒時間、事件還沒結束」且還沒通知過就寄
+            if not (start - timedelta(minutes=e["notify_min"]) <= now < end):
                 continue
             if e.get("notified_for") and e["notified_for"] >= d.isoformat():
                 continue  # 這一天的這個事件已經通知過
