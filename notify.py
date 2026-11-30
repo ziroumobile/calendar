@@ -50,12 +50,22 @@ def lead_text(m):
 
 def main():
     now = datetime.now(TZ).replace(tzinfo=None)
-    sb = create_client(os.environ["SUPABASE_URL"], os.environ["SUPABASE_KEY"])
-    gmail_user, gmail_pw = os.environ["GMAIL_USER"], os.environ["GMAIL_APP_PASSWORD"]
+    need = ["SUPABASE_URL", "SUPABASE_KEY", "GMAIL_USER", "GMAIL_APP_PASSWORD"]
+    missing = [k for k in need if not os.environ.get(k, "").strip()]
+    if missing:
+        sys.exit(f"❌ GitHub Secrets 沒設定或是空的：{', '.join(missing)}"
+                 "（Settings → Secrets and variables → Actions → New repository secret）")
+    sb = create_client(os.environ["SUPABASE_URL"].strip(), os.environ["SUPABASE_KEY"].strip())
+    gmail_user, gmail_pw = os.environ["GMAIL_USER"].strip(), os.environ["GMAIL_APP_PASSWORD"].replace(" ", "")
 
-    emails = {u["username"]: u["email"] for u in
-              sb.table("users").select("username,email").execute().data if u.get("email")}
-    events = sb.table("events").select("*").gt("notify_min", 0).execute().data
+    try:
+        emails = {u["username"]: u["email"] for u in
+                  sb.table("users").select("username,email").execute().data if u.get("email")}
+        events = sb.table("events").select("*").gt("notify_min", 0).execute().data
+    except Exception as ex:
+        sys.exit(f"❌ 讀取 Supabase 失敗：{ex}\n"
+                 "常見原因：SUPABASE_KEY 不是 service_role 金鑰，或 setup.sql 的新欄位"
+                 "（users.email、events.notify_min、notified_for…）還沒執行。")
     holidays = {}
     for h in sb.table("events").select("username,date").eq("cat", HOLIDAY).execute().data:
         holidays.setdefault(h["username"], set()).add(h["date"])
