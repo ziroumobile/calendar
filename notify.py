@@ -66,6 +66,12 @@ def main():
         sys.exit(f"❌ 讀取 Supabase 失敗：{ex}\n"
                  "常見原因：SUPABASE_KEY 不是 service_role 金鑰，或 setup.sql 的新欄位"
                  "（users.email、events.notify_min、notified_for…）還沒執行。")
+    print(f"現在（台灣時間）{now:%Y-%m-%d %H:%M}；有登記 Email 的帳號 {len(emails)} 個；"
+          f"有設提醒的事件 {len(events)} 個")
+    for e in events:
+        print(f"  - {e['username']} / {e['title']} / {e['date']} {e['start_time'][:5]}"
+              f" 提前 {e['notify_min']} 分 / 已通知到 {e.get('notified_for')} / "
+              f"{'有' if emails.get(e['username']) else '沒有'}登記 Email")
     holidays = {}
     for h in sb.table("events").select("username,date").eq("cat", HOLIDAY).execute().data:
         holidays.setdefault(h["username"], set()).add(h["date"])
