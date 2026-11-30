@@ -112,6 +112,8 @@ CSS = """
 [class*="st-key-cell"] [data-testid="stMarkdownContainer"]{overflow:visible !important}
 .chip{margin:1px 0}
 .mv{display:none}
+[class*="st-key-evbtn-"] [data-testid="stHorizontalBlock"]{flex-wrap:nowrap !important;justify-content:space-between}
+[class*="st-key-evbtn-"] [data-testid="stColumn"]{flex:0 0 auto !important;width:auto !important;min-width:0 !important}
 [data-testid="stMarkdownContainer"]:has(> .wd, > .ev, > .dayhead){padding-bottom:1rem}
 .wd{padding:3px 0;position:relative;z-index:1}
 .wk td{height:clamp(24px,calc((100vh - 360px)/16),40px)}
@@ -220,6 +222,15 @@ def load_events():
 
 def add_event(e):
     db().table("events").insert(_to_db(e)).execute()
+
+
+def update_event(e):
+    """修改既有事件（重複事件＝整個系列）。提醒時間有變就重設「已通知」紀錄。"""
+    row = {"title": e["title"], "date": e["date"], "start_time": e["start"], "end_time": e["end"],
+           "cat": e["cat"], "repeat": e["repeat"], "repeat_until": e.get("until") or None,
+           "note": e.get("note", ""), "important": bool(e.get("important")),
+           "notify_min": int(e["notify"]) if e.get("notify") else None, "notified_for": None}
+    db().table("events").update(row).eq("id", e["id"]).eq("username", st.session_state.user).execute()
 
 
 def delete_event(eid):
@@ -592,9 +603,13 @@ def day_view(events, d):
     for e in evs:
         st.markdown(event_card(e, off), unsafe_allow_html=True)
         if not delete_mode:
-            if st.button("🙈 隱藏此事件", key=f"hide-{e['id']}"):
-                set_hidden(e, d, True)
-                st.rerun()
+            with st.container(key=f"evbtn-{e['id']}"):  # 左：隱藏　右：編輯
+                bl, br = st.columns(2)
+                if bl.button("🙈 隱藏此事件", key=f"hide-{e['id']}"):
+                    set_hidden(e, d, True)
+                    st.rerun()
+                if br.button("✏️ 編輯", key=f"edit-{e['id']}"):
+                    edit_dialog(e)
         elif e.get("repeat", "無") == "無":
             if st.button("🗑 刪除", key=f"del-{e['id']}"):
                 delete_event(e["id"])
@@ -844,6 +859,63 @@ def add_dialog(cur, events):
                     st.rerun()
                 else:
                     finish_add(new_ev)
+
+
+@st.dialog("✏️ 編輯事件")
+def edit_dialog(e):
+    if e.get("repeat", "無") != "無":
+        st.caption("這是重複事件：修改會套用到整個系列（所有重複的日期）。")
+    nm = e.get("notify") or 0
+    preset = next((k for k, v in NOTIFY_OPTS.items() if v == (nm or None)), None)
+    if preset is None:  # 不在預設選項 → 當作自訂，換算成最適合的單位
+        unit = "天" if nm % 1440 == 0 else "小時" if nm % 60 == 0 else "分鐘"
+        preset, cval, cunit = "自訂（填下方數字）", nm // NOTIFY_UNITS[unit], unit
+    else:
+        cval, cunit = 15, "分鐘"
+    with st.form(f"edit-{e['id']}"):
+        title = st.text_input("標題", e["title"])
+        d = st.date_input("日期（重複事件為起算日）", date.fromisoformat(e["date"]))
+        c1, c2 = st.columns(2)
+        t1 = c1.time_input("開始", datetime.strptime(e["start"], "%H:%M").time())
+        t2 = c2.time_input("結束", datetime.strptime(e["end"], "%H:%M").time())
+        cats = list(CATS)
+        cat = st.selectbox("分類", cats, index=cats.index(e["cat"]) if e["cat"] in cats else 0)
+        repeat = st.selectbox("重複（同日期、同時段）", REPEATS,
+                              index=REPEATS.index(e.get("repeat", "無")) if e.get("repeat", "無") in REPEATS else 0)
+        until = st.date_input("重複至（可留空＝一直重複）",
+                              value=date.fromisoformat(e["until"]) if e.get("until") else None)
+        note = st.text_area("備註", e.get("note", ""), height=70)
+        imp = st.checkbox("⭐ 重要事項", bool(e.get("important")))
+        opts = list(NOTIFY_OPTS)
+        nlabel = st.selectbox("提醒（寄 Email）", opts, index=opts.index(preset))
+        st.caption("自訂提醒：上面選「自訂」才會使用")
+        cn1, cn2 = st.columns(2)
+        ncustom = cn1.number_input("提前多久", min_value=1, value=int(cval), step=1)
+        units = list(NOTIFY_UNITS)
+        nunit = cn2.selectbox("單位", units, index=units.index(cunit))
+        if st.form_submit_button("儲存修改", use_container_width=True, type="primary"):
+            if not title.strip():
+                st.error("請輸入標題")
+            elif t2 <= t1:
+                st.error("結束時間需晚於開始時間")
+            elif until and until < d:
+                st.error("「重複至」不可早於日期")
+            elif NOTIFY_OPTS[nlabel] == -1 and ncustom * NOTIFY_UNITS[nunit] > NOTIFY_MAX:
+                st.error("提醒最久只能提前 7 天")
+            else:
+                notify_min = (int(ncustom * NOTIFY_UNITS[nunit]) if NOTIFY_OPTS[nlabel] == -1
+                              else NOTIFY_OPTS[nlabel])
+                try:
+                    update_event({**e, "title": title.strip(), "date": d.isoformat(),
+                                  "start": t1.strftime("%H:%M"), "end": t2.strftime("%H:%M"),
+                                  "cat": cat, "repeat": repeat,
+                                  "until": until.isoformat() if until else "", "note": note,
+                                  "important": imp, "notify": notify_min})
+                except Exception as ex:
+                    st.error(f"儲存失敗：{ex}")
+                    return
+                st.toast("已儲存修改")
+                st.rerun()
 
 
 # ---------- 設定（課表匯入、匯入 / 匯出、登出） ----------
