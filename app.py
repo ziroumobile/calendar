@@ -818,8 +818,9 @@ def add_dialog(cur, events):
         note = st.text_area("備註", height=70)
         imp = st.checkbox("⭐ 重要事項")
         nlabel = st.selectbox("提醒（寄 Email）", list(NOTIFY_OPTS))
+        st.caption("自訂提醒：上面選「自訂」才會使用")
         cn1, cn2 = st.columns(2)
-        ncustom = cn1.number_input("自訂提前多久（上面選「自訂」才會使用）", min_value=1, value=15, step=1)
+        ncustom = cn1.number_input("提前多久", min_value=1, value=15, step=1)
         nunit = cn2.selectbox("單位", list(NOTIFY_UNITS))
         if st.form_submit_button("新增", use_container_width=True, type="primary"):
             if not title.strip():
