@@ -41,7 +41,9 @@ IMPORT_PREFIX = "tt-"  # 匯入課表產生的事件 id 前綴，重新匯入時
 HOLIDAY = "放假"  # 放假標記（整天事件）的分類，不在 CATS 內所以不會出現在新增事件的分類選單
 HOLIDAY_PREFIX = "hol-"
 NOTIFY_OPTS = {"不通知": None, "開始前 10 分鐘": 10, "開始前 30 分鐘": 30, "開始前 1 小時": 60,
-               "開始前 3 小時": 180, "前一天": 1440}  # 值＝提前幾分鐘寄 Email（由 notify.py 排程寄出）
+               "開始前 3 小時": 180, "前一天": 1440, "自訂（填下方數字）": -1}
+NOTIFY_UNITS = {"分鐘": 1, "小時": 60, "天": 1440}
+NOTIFY_MAX = 7 * 1440  # 最久提前 7 天  # 值＝提前幾分鐘寄 Email（由 notify.py 排程寄出）
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 CSS = """
@@ -227,16 +229,26 @@ def delete_event(eid):
 def delete_occurrence(e, day):
     """重複事件只刪除 day 這一天（記在 exdates，其他天不受影響）。"""
     ex = {x for x in (e.get("exdates") or "").split(",") if x} | {day.isoformat()}
-    db().table("events").update({"exdates": ",".join(sorted(ex))}) \
-        .eq("id", e["id"]).eq("username", st.session_state.user).execute()
+    try:
+        db().table("events").update({"exdates": ",".join(sorted(ex))}) \
+            .eq("id", e["id"]).eq("username", st.session_state.user).execute()
+    except Exception:
+        st.error("刪除失敗：Supabase 的 events 資料表缺少 exdates 欄位，"
+                 "請在 SQL Editor 執行：alter table events add column if not exists exdates text;")
+        st.stop()
 
 
 def set_hidden(e, day, hide):
     """隱藏 / 取消隱藏事件在 day 這一天（事件本身還在，可隨時恢復）。"""
     days = {x for x in (e.get("hidden") or "").split(",") if x}
     (days.add if hide else days.discard)(day.isoformat())
-    db().table("events").update({"hidden_dates": ",".join(sorted(days)) or None}) \
-        .eq("id", e["id"]).eq("username", st.session_state.user).execute()
+    try:
+        db().table("events").update({"hidden_dates": ",".join(sorted(days)) or None}) \
+            .eq("id", e["id"]).eq("username", st.session_state.user).execute()
+    except Exception:
+        st.error("隱藏失敗：Supabase 的 events 資料表缺少 hidden_dates 欄位，"
+                 "請在 SQL Editor 執行：alter table events add column if not exists hidden_dates text;")
+        st.stop()
 
 
 def replace_events(events):
@@ -806,6 +818,9 @@ def add_dialog(cur, events):
         note = st.text_area("備註", height=70)
         imp = st.checkbox("⭐ 重要事項")
         nlabel = st.selectbox("提醒（寄 Email）", list(NOTIFY_OPTS))
+        cn1, cn2 = st.columns(2)
+        ncustom = cn1.number_input("自訂提前多久（上面選「自訂」才會使用）", min_value=1, value=15, step=1)
+        nunit = cn2.selectbox("單位", list(NOTIFY_UNITS))
         if st.form_submit_button("新增", use_container_width=True, type="primary"):
             if not title.strip():
                 st.error("請輸入標題")
@@ -813,12 +828,16 @@ def add_dialog(cur, events):
                 st.error("結束時間需晚於開始時間")
             elif until and until < d:
                 st.error("「重複至」不可早於日期")
+            elif NOTIFY_OPTS[nlabel] == -1 and ncustom * NOTIFY_UNITS[nunit] > NOTIFY_MAX:
+                st.error("提醒最久只能提前 7 天")
             else:
+                notify_min = (int(ncustom * NOTIFY_UNITS[nunit]) if NOTIFY_OPTS[nlabel] == -1
+                              else NOTIFY_OPTS[nlabel])
                 new_ev = {"id": uuid.uuid4().hex[:8], "title": title.strip(),
                           "date": d.isoformat(), "start": t1.strftime("%H:%M"),
                           "end": t2.strftime("%H:%M"), "cat": cat,
                           "repeat": repeat, "until": until.isoformat() if until else "",
-                          "note": note, "important": imp, "notify": NOTIFY_OPTS[nlabel]}
+                          "note": note, "important": imp, "notify": notify_min}
                 if find_conflicts(new_ev, events):
                     st.session_state.pending = new_ev  # 先警告，等使用者確認
                     st.rerun()

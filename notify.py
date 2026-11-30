@@ -75,7 +75,7 @@ def main():
         to = emails.get(e["username"])
         if not to or e.get("cat") == HOLIDAY:
             continue
-        for k in range(3):  # 今天、明天、後天（提醒最久提前 1 天）
+        for k in range(e["notify_min"] // 1440 + 2):  # 提醒最久提前 7 天，往後多看幾天
             d = now.date() + timedelta(days=k)
             if d.isoformat() in holidays.get(e["username"], ()) or not occurs_on(e, d):
                 continue
