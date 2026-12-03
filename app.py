@@ -1,6 +1,7 @@
 """行事曆 - Streamlit 版 (純 Python)
 執行: streamlit run app.py
 """
+import base64
 import calendar
 import csv
 import hashlib
@@ -159,6 +160,31 @@ def check_login(name, pw):
     return bool(u) and hmac.compare_digest(hash_pw(pw, u["salt"])["hash"], u["hash"])
 
 
+def _auth_secret():
+    return st.secrets["supabase"]["key"].encode()
+
+
+def make_token(user, days=30):
+    exp = int((datetime.now(timezone.utc) + timedelta(days=days)).timestamp())
+    payload = f"{user}|{exp}".encode()
+    sig = hmac.new(_auth_secret(), payload, hashlib.sha256).hexdigest()
+    return base64.urlsafe_b64encode(f"{user}|{exp}|{sig}".encode()).decode()
+
+
+def verify_token(token):
+    try:
+        raw = base64.urlsafe_b64decode(token.encode()).decode()
+        user, exp_s, sig = raw.rsplit("|", 2)
+        if int(exp_s) < int(datetime.now(timezone.utc).timestamp()):
+            return None
+        expected = hmac.new(_auth_secret(), f"{user}|{exp_s}".encode(), hashlib.sha256).hexdigest()
+        if hmac.compare_digest(sig, expected) and get_user(user):
+            return user
+    except Exception:
+        pass
+    return None
+
+
 def login_page():
     st.title("📅 行事曆")
     _, mid, _ = st.columns([1, 1.2, 1])
@@ -170,7 +196,9 @@ def login_page():
                 pw = st.text_input("密碼", type="password")
                 if st.form_submit_button("登入", use_container_width=True):
                     if check_login(name.strip(), pw):
-                        st.session_state.user = name.strip()
+                        u_clean = name.strip()
+                        st.session_state.user = u_clean
+                        st.query_params["t"] = make_token(u_clean)
                         st.rerun()
                     st.error("帳號或密碼錯誤")
         with tab_up:
@@ -975,6 +1003,7 @@ def settings_dialog(events):
         if st.button("登出", use_container_width=True):
             for k in ("user", "cur", "selected", "pending", "delete_mode"):
                 st.session_state.pop(k, None)
+            st.query_params.clear()
             st.rerun()
 
 
@@ -1044,8 +1073,13 @@ def io_panel(events):
 # ---------- 主程式 ----------
 init_test_user()
 if "user" not in st.session_state:
-    login_page()
-    st.stop()
+    saved_user = verify_token(st.query_params.get("t", ""))
+    if saved_user:
+        st.session_state.user = saved_user
+    else:
+        st.query_params.clear()
+        login_page()
+        st.stop()
 
 events = load_events()
 if "cur" not in st.session_state:
