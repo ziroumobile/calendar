@@ -28,7 +28,7 @@ def tw_today():
     return datetime.now(timezone(timedelta(hours=8))).date()
 
 
-CATS = {
+DEFAULT_CATS = {
     "課程": "#4F8EF7",
     "作業": "#F7A24F",
     "考試": "#E5484D",
@@ -146,6 +146,37 @@ def get_user(name):
 
 def create_user(name, pw):
     db().table("users").insert({"username": name, **hash_pw(pw)}).execute()
+
+
+def get_cats():
+    """取得目前帳號的分類與顏色（若資料庫尚未設定或無自訂欄位則回傳預設值）。"""
+    if "cats_cache" in st.session_state:
+        return st.session_state.cats_cache
+    u = get_user(st.session_state.user) or {}
+    raw = u.get("custom_cats")
+    cats = None
+    if isinstance(raw, dict) and raw:
+        cats = raw
+    elif isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict) and parsed:
+                cats = parsed
+        except Exception:
+            pass
+    if not cats:
+        cats = dict(DEFAULT_CATS)
+    if "其他" not in cats:
+        cats["其他"] = DEFAULT_CATS["其他"]
+    st.session_state.cats_cache = cats
+    return cats
+
+
+def save_cats(cats):
+    if "其他" not in cats:
+        cats["其他"] = DEFAULT_CATS["其他"]
+    db().table("users").update({"custom_cats": json.dumps(cats, ensure_ascii=False)})         .eq("username", st.session_state.user).execute()
+    st.session_state.cats_cache = dict(cats)
 
 
 @st.cache_resource
@@ -501,7 +532,7 @@ def parse_csv(data, existing=()):
             exd = ",".join(_date(x).isoformat() for x in (row.get("exdates") or "").split(",") if x.strip())
             hid = ",".join(_date(x).isoformat() for x in (row.get("hidden") or "").split(",") if x.strip())
             ev = {"title": title, "date": d.isoformat(), "start": s, "end": t,
-                  "cat": cat if (cat in CATS or cat == HOLIDAY) else "其他", "repeat": rep, "until": until,
+                  "cat": cat if (cat in get_cats() or cat == HOLIDAY) else "其他", "repeat": rep, "until": until,
                   "note": (row.get("note") or "").strip(), "important": imp, "notify": notify, "exdates": exd, "hidden": hid}
         except (ValueError, TypeError) as ex:
             errors.append(f"第 {n} 列：{ex}")
@@ -534,7 +565,7 @@ def confirm_dialog(ev, text):
 
 def chip(e, with_time=True, off=False):
     t = f'{e["start"]} ' if with_time else ""
-    bg = "#B5B5BA" if off else CATS.get(e["cat"], "#8E8E93")
+    bg = "#B5B5BA" if off else get_cats().get(e["cat"], "#8E8E93")
     extra = ";opacity:.75;text-decoration:line-through" if off else ""
     return (f'<span class="chip" style="background:{bg}{extra}" '
             f'title="{html.escape(e.get("note", ""))}">{t}{"⭐ " if e.get("important") else ""}{html.escape(e["title"])}</span>')
@@ -542,7 +573,7 @@ def chip(e, with_time=True, off=False):
 
 # ---------- 檢視 ----------
 def event_card(e, off=False):
-    color = "#B5B5BA" if off else CATS.get(e["cat"], "#8E8E93")
+    color = "#B5B5BA" if off else get_cats().get(e["cat"], "#8E8E93")
     dim = ";opacity:.6" if off else ""
     rep = ""
     if e.get("repeat", "無") != "無":
@@ -897,7 +928,7 @@ def add_dialog(cur, events):
         c1, c2 = st.columns(2)
         t1 = c1.time_input("開始", datetime.strptime("09:00", "%H:%M").time())
         t2 = c2.time_input("結束", datetime.strptime("10:00", "%H:%M").time())
-        cat = st.selectbox("分類", list(CATS))
+        cat = st.selectbox("分類", list(get_cats()))
         repeat = st.selectbox("重複（同日期、同時段）", REPEATS)
         until = st.date_input("重複至（可留空＝一直重複）", value=None)
         note = st.text_area("備註", height=70)
@@ -948,7 +979,7 @@ def edit_dialog(e):
         c1, c2 = st.columns(2)
         t1 = c1.time_input("開始", datetime.strptime(e["start"], "%H:%M").time())
         t2 = c2.time_input("結束", datetime.strptime(e["end"], "%H:%M").time())
-        cats = list(CATS)
+        cats = list(get_cats())
         cat = st.selectbox("分類", cats, index=cats.index(e["cat"]) if e["cat"] in cats else 0)
         repeat = st.selectbox("重複（同日期、同時段）", REPEATS,
                               index=REPEATS.index(e.get("repeat", "無")) if e.get("repeat", "無") in REPEATS else 0)
@@ -991,7 +1022,9 @@ def edit_dialog(e):
 # ---------- 設定（課表匯入、匯入 / 匯出、登出） ----------
 @st.dialog("⚙ 設定", width="large")
 def settings_dialog(events):
-    tab_tt, tab_nt, tab_io = st.tabs(["📥 課表匯入", "🔔 通知", "⇅ 匯入 / 匯出"])
+    tab_cat, tab_tt, tab_nt, tab_io = st.tabs(["🏷 分類與顏色", "📥 課表匯入", "🔔 通知", "⇅ 匯入 / 匯出"])
+    with tab_cat:
+        cat_panel()
     with tab_tt:
         import_panel()
     with tab_nt:
@@ -1001,10 +1034,81 @@ def settings_dialog(events):
         st.divider()  # 登出放在這一頁最底下
         st.caption(f"👤 目前帳號：{st.session_state.user}")
         if st.button("登出", use_container_width=True):
-            for k in ("user", "cur", "selected", "pending", "delete_mode"):
+            for k in ("user", "cur", "selected", "pending", "delete_mode", "cats_cache"):
                 st.session_state.pop(k, None)
             st.query_params.clear()
             st.rerun()
+
+
+def cat_panel():
+    st.caption("自訂事件分類名稱與標籤顏色（儲存後所有月曆、週曆與清單卡片會同步套用）。")
+    cats = dict(get_cats())
+    updated = {}
+    to_del = None
+
+    for idx, (cname, cval) in enumerate(cats.items()):
+        c1, c2, c3 = st.columns([4, 1.5, 1])
+        if cname == "其他":
+            c1.text_input("分類名稱", value=cname, disabled=True, key=f"cat_n_{idx}", label_visibility="collapsed")
+            new_name = "其他"
+        else:
+            new_name = c1.text_input("分類名稱", value=cname, key=f"cat_n_{idx}", label_visibility="collapsed").strip()
+        new_color = c2.color_picker("顏色", value=cval, key=f"cat_c_{idx}", label_visibility="collapsed")
+        if cname != "其他":
+            if c3.button("🗑", key=f"cat_del_{idx}", help="刪除此分類"):
+                to_del = cname
+        if new_name:
+            updated[new_name] = new_color
+
+    if to_del:
+        cats.pop(to_del, None)
+        try:
+            save_cats(cats)
+            st.toast(f"已刪除分類「{to_del}」")
+            st.rerun()
+        except Exception as ex:
+            st.error(f"儲存失敗：請在 Supabase SQL Editor 執行 `alter table users add column if not exists custom_cats text;`（{ex}）")
+
+    if st.button("儲存分類與顏色修改", use_container_width=True, type="primary"):
+        try:
+            save_cats(updated)
+            st.toast("已更新分類與顏色")
+            st.rerun()
+        except Exception as ex:
+            st.error(f"儲存失敗：請在 Supabase SQL Editor 執行 `alter table users add column if not exists custom_cats text;`（{ex}）")
+
+    st.divider()
+    st.markdown("**➕ 新增自訂分類**")
+    ac1, ac2, ac3 = st.columns([4, 1.5, 2])
+    add_name = ac1.text_input("新分類名稱", placeholder="例如：社團、打工、運動", label_visibility="collapsed")
+    add_color = ac2.color_picker("新分類顏色", value="#9B51E0", label_visibility="collapsed")
+    if ac3.button("新增分類", use_container_width=True):
+        nm = add_name.strip()
+        if not nm:
+            st.error("請輸入分類名稱")
+        elif nm == HOLIDAY:
+            st.error("此名稱為系統保留字")
+        elif nm in cats:
+            st.error("此分類已存在")
+        else:
+            # 保持「其他」在最後一項
+            other_c = cats.pop("其他", DEFAULT_CATS["其他"])
+            cats[nm] = add_color
+            cats["其他"] = other_c
+            try:
+                save_cats(cats)
+                st.toast(f"已新增分類「{nm}」")
+                st.rerun()
+            except Exception as ex:
+                st.error(f"新增失敗：請在 Supabase SQL Editor 執行 `alter table users add column if not exists custom_cats text;`（{ex}）")
+
+    if st.button("↩ 恢復預設分類與顏色", use_container_width=True):
+        try:
+            save_cats(dict(DEFAULT_CATS))
+            st.toast("已恢復預設值")
+            st.rerun()
+        except Exception as ex:
+            st.error(f"重設失敗：{ex}")
 
 
 def notify_panel():
