@@ -15,7 +15,6 @@ from datetime import date, datetime, timedelta, timezone
 
 import streamlit as st
 
-import friends as fr
 from mailer import send_mail
 from schedule_import import PARSERS, decode_bytes, default_semester
 
@@ -711,24 +710,10 @@ def common_free(people, d1, d2, w1, w2, min_len):
 
 def free_time_view(my_events):
     st.subheader("🤝 共同空閒時段")
-    st.caption("可直接選已加入的好友（只讀取忙碌時段，看不到標題與備註），"
-               "也可以匯入其他人匯出的 CSV；CSV 只在這次使用中處理，不會存進資料庫。")
-    me = st.session_state.user
-    people = {"我": my_events}
-    try:
-        fr_names = fr.list_friends(db(), me)
-    except Exception:
-        fr_names = None
-    if fr_names is None:
-        st.caption("👥 好友功能尚未啟用：請先在 Supabase 的 SQL Editor 執行 friends_setup.sql")
-    elif not fr_names:
-        st.caption("👥 還沒有好友：到 ⚙ 設定 →「👥 好友」用帳號邀請，對方接受後就能直接比對。")
-    else:
-        chosen = st.multiselect("👥 加入好友", fr_names, placeholder="選擇要一起比對的好友")
-        for n in chosen:
-            people[f"👥 {n}"] = fr.busy_events(db(), me, n)
-    files = st.file_uploader("匯入其他人的行事曆 CSV（可多選，選用）", type="csv",
+    st.caption("匯入其他人用本系統匯出的 CSV（不限人數），檔案只在這次使用中處理，不會存進資料庫。")
+    files = st.file_uploader("匯入其他人的行事曆 CSV（可多選）", type="csv",
                              accept_multiple_files=True)
+    people = {"我": my_events}
     for f in files or []:
         name, n = os.path.splitext(f.name)[0], 2
         while name in people:  # 檔名重複時加編號
@@ -936,11 +921,9 @@ def edit_dialog(e):
 # ---------- 設定（課表匯入、匯入 / 匯出、登出） ----------
 @st.dialog("⚙ 設定", width="large")
 def settings_dialog(events):
-    tab_tt, tab_fr, tab_nt, tab_io = st.tabs(["📥 課表匯入", "👥 好友", "🔔 通知", "⇅ 匯入 / 匯出"])
+    tab_tt, tab_nt, tab_io = st.tabs(["📥 課表匯入", "🔔 通知", "⇅ 匯入 / 匯出"])
     with tab_tt:
         import_panel()
-    with tab_fr:
-        friends_panel()
     with tab_nt:
         notify_panel()
     with tab_io:
@@ -951,54 +934,6 @@ def settings_dialog(events):
             for k in ("user", "cur", "selected", "pending", "delete_mode"):
                 st.session_state.pop(k, None)
             st.rerun()
-
-
-def friends_panel():
-    """好友：用帳號邀請 → 對方接受 → 「共同空閒」直接選好友。按鈕只重跑這個視窗，不會關掉設定。"""
-    me = st.session_state.user
-    st.caption("輸入朋友的帳號送出邀請，對方接受後，就能在「共同空閒」直接比對彼此的空檔，"
-               "不用再互傳 CSV。好友只看得到你的忙碌時段，看不到事件標題與備註。")
-    try:
-        friends, incoming, outgoing = fr.overview(db(), me)
-    except Exception as ex:
-        st.error(f"讀取好友失敗：請先在 Supabase 的 SQL Editor 執行 friends_setup.sql。（{ex}）")
-        return
-    c1, c2 = st.columns([3, 1], vertical_alignment="bottom")
-    target = c1.text_input("好友帳號", key="fr_target", placeholder="對方的帳號")
-    if c2.button("送出邀請", use_container_width=True, type="primary"):
-        ok, msg = fr.send_request(db(), me, target)
-        (st.toast if ok else st.error)(msg)
-        if ok:
-            st.session_state.pop("fr_target", None)
-            st.rerun(scope="fragment")
-    if incoming:
-        st.markdown(f"**📨 收到的邀請（{len(incoming)}）**")
-        for n in incoming:
-            a, b, c = st.columns([3, 1, 1])
-            a.write(n)
-            if b.button("接受", key=f"fr-ok-{n}", use_container_width=True):
-                fr.accept(db(), me, n)
-                st.rerun(scope="fragment")
-            if c.button("拒絕", key=f"fr-no-{n}", use_container_width=True):
-                fr.remove(db(), me, n)
-                st.rerun(scope="fragment")
-    if outgoing:
-        st.markdown("**⏳ 等待對方接受**")
-        for n in outgoing:
-            a, b = st.columns([4, 1])
-            a.write(n)
-            if b.button("取消", key=f"fr-cancel-{n}", use_container_width=True):
-                fr.remove(db(), me, n)
-                st.rerun(scope="fragment")
-    st.markdown(f"**👥 我的好友（{len(friends)}）**")
-    if not friends:
-        st.caption("還沒有好友")
-    for n in friends:
-        a, b = st.columns([4, 1])
-        a.write(n)
-        if b.button("移除", key=f"fr-rm-{n}", use_container_width=True):
-            fr.remove(db(), me, n)
-            st.rerun(scope="fragment")
 
 
 def notify_panel():
