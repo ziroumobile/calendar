@@ -1,6 +1,7 @@
 """行事曆 - Streamlit 版 (純 Python)
 執行: streamlit run app.py
 """
+import base64
 import calendar
 import csv
 import hashlib
@@ -10,6 +11,7 @@ import io
 import json
 import os
 import re
+import secrets
 import uuid
 from datetime import date, datetime, timedelta, timezone
 
@@ -27,7 +29,7 @@ def tw_today():
     return datetime.now(timezone(timedelta(hours=8))).date()
 
 
-CATS = {
+DEFAULT_CATS = {
     "課程": "#4F8EF7",
     "作業": "#F7A24F",
     "考試": "#E5484D",
@@ -147,6 +149,41 @@ def create_user(name, pw):
     db().table("users").insert({"username": name, **hash_pw(pw)}).execute()
 
 
+def update_password(name, new_pw):
+    db().table("users").update(hash_pw(new_pw)).eq("username", name).execute()
+
+
+def get_cats():
+    """取得目前帳號的分類與顏色（若資料庫尚未設定或無自訂欄位則回傳預設值）。"""
+    if "cats_cache" in st.session_state:
+        return st.session_state.cats_cache
+    u = get_user(st.session_state.user) or {}
+    raw = u.get("custom_cats")
+    cats = None
+    if isinstance(raw, dict) and raw:
+        cats = raw
+    elif isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict) and parsed:
+                cats = parsed
+        except Exception:
+            pass
+    if not cats:
+        cats = dict(DEFAULT_CATS)
+    if "其他" not in cats:
+        cats["其他"] = DEFAULT_CATS["其他"]
+    st.session_state.cats_cache = cats
+    return cats
+
+
+def save_cats(cats):
+    if "其他" not in cats:
+        cats["其他"] = DEFAULT_CATS["其他"]
+    db().table("users").update({"custom_cats": json.dumps(cats, ensure_ascii=False)})         .eq("username", st.session_state.user).execute()
+    st.session_state.cats_cache = dict(cats)
+
+
 @st.cache_resource
 def init_test_user():  # 測試帳號 1 / 111111（不存在才建立）
     if not get_user("1"):
@@ -159,18 +196,45 @@ def check_login(name, pw):
     return bool(u) and hmac.compare_digest(hash_pw(pw, u["salt"])["hash"], u["hash"])
 
 
+def _auth_secret():
+    return st.secrets["supabase"]["key"].encode()
+
+
+def make_token(user, days=30):
+    exp = int((datetime.now(timezone.utc) + timedelta(days=days)).timestamp())
+    payload = f"{user}|{exp}".encode()
+    sig = hmac.new(_auth_secret(), payload, hashlib.sha256).hexdigest()
+    return base64.urlsafe_b64encode(f"{user}|{exp}|{sig}".encode()).decode()
+
+
+def verify_token(token):
+    try:
+        raw = base64.urlsafe_b64decode(token.encode()).decode()
+        user, exp_s, sig = raw.rsplit("|", 2)
+        if int(exp_s) < int(datetime.now(timezone.utc).timestamp()):
+            return None
+        expected = hmac.new(_auth_secret(), f"{user}|{exp_s}".encode(), hashlib.sha256).hexdigest()
+        if hmac.compare_digest(sig, expected) and get_user(user):
+            return user
+    except Exception:
+        pass
+    return None
+
+
 def login_page():
     st.title("📅 行事曆")
     _, mid, _ = st.columns([1, 1.2, 1])
     with mid:
-        tab_in, tab_up = st.tabs(["登入", "註冊"])
+        tab_in, tab_up, tab_fp = st.tabs(["登入", "註冊", "🔑 忘記密碼"])
         with tab_in:
             with st.form("login"):
                 name = st.text_input("帳號")
                 pw = st.text_input("密碼", type="password")
                 if st.form_submit_button("登入", use_container_width=True):
                     if check_login(name.strip(), pw):
-                        st.session_state.user = name.strip()
+                        u_clean = name.strip()
+                        st.session_state.user = u_clean
+                        st.query_params["t"] = make_token(u_clean)
                         st.rerun()
                     st.error("帳號或密碼錯誤")
         with tab_up:
@@ -188,6 +252,53 @@ def login_page():
                     else:
                         create_user(name.strip(), pw)
                         st.success("建立成功，請回到「登入」分頁")
+        with tab_fp:
+            st.caption("請輸入帳號與該帳號在「⚙ 設定 → 通知」登記的 Email，系統將寄送 6 位數驗證碼。")
+            fp_user = st.text_input("帳號", key="fp_user")
+            fp_email = st.text_input("登記的 Email", placeholder="name@gmail.com", key="fp_email")
+            if st.button("寄送驗證碼", use_container_width=True, key="fp_send"):
+                u_obj = get_user(fp_user.strip())
+                saved_mail = (u_obj or {}).get("email") or ""
+                if not u_obj or not saved_mail or saved_mail.lower() != fp_email.strip().lower():
+                    st.error("帳號不存在，或與該帳號登記的 Email 不符")
+                elif "gmail" not in st.secrets:
+                    st.error("系統尚未設定寄信服務（[gmail]），請聯絡管理員")
+                else:
+                    otp = f"{secrets.randbelow(1000000):06d}"
+                    exp = datetime.now(timezone.utc) + timedelta(minutes=10)
+                    st.session_state.fp_reset = {"user": fp_user.strip(), "otp": otp, "exp": exp}
+                    try:
+                        g = st.secrets["gmail"]
+                        send_mail(
+                            g["user"], g["app_password"], saved_mail,
+                            "🔑 行事曆重設密碼驗證碼",
+                            f"您好，您的重設密碼驗證碼為：{otp}\n驗證碼將於 10 分鐘後失效，若非本人操作請忽略此信。",
+                        )
+                        st.success(f"驗證碼已寄至 {saved_mail}（10 分鐘內有效）")
+                    except Exception as ex:
+                        st.error(f"寄信失敗：{ex}")
+
+            reset_info = st.session_state.get("fp_reset")
+            if reset_info:
+                st.divider()
+                with st.form("fp_confirm"):
+                    code_in = st.text_input("輸入 6 位數驗證碼", max_chars=6)
+                    npw1 = st.text_input("新密碼", type="password")
+                    npw2 = st.text_input("再輸入一次新密碼", type="password")
+                    if st.form_submit_button("重設密碼", use_container_width=True, type="primary"):
+                        if datetime.now(timezone.utc) > reset_info["exp"]:
+                            st.session_state.pop("fp_reset", None)
+                            st.error("驗證碼已過期，請重新寄送")
+                        elif not hmac.compare_digest(code_in.strip(), reset_info["otp"]):
+                            st.error("驗證碼錯誤")
+                        elif not npw1:
+                            st.error("新密碼不可空白")
+                        elif npw1 != npw2:
+                            st.error("兩次密碼不一致")
+                        else:
+                            update_password(reset_info["user"], npw1)
+                            st.session_state.pop("fp_reset", None)
+                            st.success("密碼已重設成功！請切換回「登入」分頁使用新密碼登入。")
 
 
 # ---------- 資料（存在 Supabase，每個帳號各自一份） ----------
@@ -473,7 +584,7 @@ def parse_csv(data, existing=()):
             exd = ",".join(_date(x).isoformat() for x in (row.get("exdates") or "").split(",") if x.strip())
             hid = ",".join(_date(x).isoformat() for x in (row.get("hidden") or "").split(",") if x.strip())
             ev = {"title": title, "date": d.isoformat(), "start": s, "end": t,
-                  "cat": cat if (cat in CATS or cat == HOLIDAY) else "其他", "repeat": rep, "until": until,
+                  "cat": cat if (cat in get_cats() or cat == HOLIDAY) else "其他", "repeat": rep, "until": until,
                   "note": (row.get("note") or "").strip(), "important": imp, "notify": notify, "exdates": exd, "hidden": hid}
         except (ValueError, TypeError) as ex:
             errors.append(f"第 {n} 列：{ex}")
@@ -506,7 +617,7 @@ def confirm_dialog(ev, text):
 
 def chip(e, with_time=True, off=False):
     t = f'{e["start"]} ' if with_time else ""
-    bg = "#B5B5BA" if off else CATS.get(e["cat"], "#8E8E93")
+    bg = "#B5B5BA" if off else get_cats().get(e["cat"], "#8E8E93")
     extra = ";opacity:.75;text-decoration:line-through" if off else ""
     return (f'<span class="chip" style="background:{bg}{extra}" '
             f'title="{html.escape(e.get("note", ""))}">{t}{"⭐ " if e.get("important") else ""}{html.escape(e["title"])}</span>')
@@ -514,7 +625,7 @@ def chip(e, with_time=True, off=False):
 
 # ---------- 檢視 ----------
 def event_card(e, off=False):
-    color = "#B5B5BA" if off else CATS.get(e["cat"], "#8E8E93")
+    color = "#B5B5BA" if off else get_cats().get(e["cat"], "#8E8E93")
     dim = ";opacity:.6" if off else ""
     rep = ""
     if e.get("repeat", "無") != "無":
@@ -526,6 +637,48 @@ def event_card(e, off=False):
             f"<div class='ev-b'><div class='ti'>{'⭐ ' if e.get('important') else ''}{html.escape(e['title'])}"
             f"<span class='badge' style='background:{color}'>{html.escape(e['cat'])}</span>{rep}</div>"
             f"{note}</div></div>")
+
+
+def search_panel(events):
+    """事件搜尋欄：比對標題、備註與分類，並提供快速跳轉到該事件日期的按鈕。"""
+    q = st.text_input("🔍 搜尋事件", placeholder="輸入標題、備註或分類關鍵字...", label_visibility="collapsed")
+    kw = q.strip().lower()
+    if not kw:
+        return
+
+    matches = [
+        e for e in events
+        if e.get("cat") != HOLIDAY and (
+            kw in e["title"].lower()
+            or kw in (e.get("note") or "").lower()
+            or kw in e["cat"].lower()
+        )
+    ]
+    matches.sort(key=lambda e: (e["date"], e["start"]))
+
+    with st.container(border=True):
+        st.caption(f"搜尋「{q.strip()}」：共找到 {len(matches)} 筆事件")
+        if not matches:
+            st.info("找不到符合的事件")
+            return
+
+        for idx, e in enumerate(matches):
+            d = date.fromisoformat(e["date"])
+            rep_tag = f"（{e['repeat']}重複）" if e.get("repeat", "無") != "無" else ""
+            c1, c2 = st.columns([5, 1])
+            with c1:
+                st.markdown(
+                    f"<div class='dh' style='margin:4px 0'>{d.year}/{d.month}/{d.day}（週{WEEKDAYS[d.weekday()]}）{rep_tag}</div>"
+                    + event_card(e),
+                    unsafe_allow_html=True,
+                )
+            with c2:
+                st.write("")  # 對齊卡片垂直位置
+                st.write("")
+                if st.button("前往該日", key=f"jump-{e['id']}-{idx}", use_container_width=True):
+                    st.session_state.cur = d
+                    st.session_state.selected = d
+                    st.rerun()
 
 
 def important_panel(events):
@@ -827,7 +980,7 @@ def add_dialog(cur, events):
         c1, c2 = st.columns(2)
         t1 = c1.time_input("開始", datetime.strptime("09:00", "%H:%M").time())
         t2 = c2.time_input("結束", datetime.strptime("10:00", "%H:%M").time())
-        cat = st.selectbox("分類", list(CATS))
+        cat = st.selectbox("分類", list(get_cats()))
         repeat = st.selectbox("重複（同日期、同時段）", REPEATS)
         until = st.date_input("重複至（可留空＝一直重複）", value=None)
         note = st.text_area("備註", height=70)
@@ -878,7 +1031,7 @@ def edit_dialog(e):
         c1, c2 = st.columns(2)
         t1 = c1.time_input("開始", datetime.strptime(e["start"], "%H:%M").time())
         t2 = c2.time_input("結束", datetime.strptime(e["end"], "%H:%M").time())
-        cats = list(CATS)
+        cats = list(get_cats())
         cat = st.selectbox("分類", cats, index=cats.index(e["cat"]) if e["cat"] in cats else 0)
         repeat = st.selectbox("重複（同日期、同時段）", REPEATS,
                               index=REPEATS.index(e.get("repeat", "無")) if e.get("repeat", "無") in REPEATS else 0)
@@ -921,7 +1074,11 @@ def edit_dialog(e):
 # ---------- 設定（課表匯入、匯入 / 匯出、登出） ----------
 @st.dialog("⚙ 設定", width="large")
 def settings_dialog(events):
-    tab_tt, tab_nt, tab_io = st.tabs(["📥 課表匯入", "🔔 通知", "⇅ 匯入 / 匯出"])
+    tab_cat, tab_tt, tab_nt, tab_io, tab_pw = st.tabs(
+        ["🏷 分類與顏色", "📥 課表匯入", "🔔 通知", "⇅ 匯入 / 匯出", "🔐 修改密碼"]
+    )
+    with tab_cat:
+        cat_panel()
     with tab_tt:
         import_panel()
     with tab_nt:
@@ -931,9 +1088,108 @@ def settings_dialog(events):
         st.divider()  # 登出放在這一頁最底下
         st.caption(f"👤 目前帳號：{st.session_state.user}")
         if st.button("登出", use_container_width=True):
-            for k in ("user", "cur", "selected", "pending", "delete_mode"):
+            for k in ("user", "cur", "selected", "pending", "delete_mode", "cats_cache"):
                 st.session_state.pop(k, None)
+            st.query_params.clear()
             st.rerun()
+    with tab_pw:
+        password_panel()
+
+
+def password_panel():
+    user = st.session_state.user
+    st.caption(f"目前帳號：**{user}**（建議同時到「🔔 通知」登記 Email，以便日後忘記密碼時接收驗證碼）")
+    with st.form("change_pw_form", clear_on_submit=True):
+        old_pw = st.text_input("目前密碼", type="password")
+        new_pw = st.text_input("新密碼", type="password")
+        new_pw2 = st.text_input("確認新密碼", type="password")
+        if st.form_submit_button("更新密碼", use_container_width=True, type="primary"):
+            if not check_login(user, old_pw):
+                st.error("目前密碼不正確")
+            elif not new_pw:
+                st.error("新密碼不可空白")
+            elif new_pw != new_pw2:
+                st.error("兩次輸入的新密碼不一致")
+            elif old_pw == new_pw:
+                st.error("新密碼不可與目前密碼相同")
+            else:
+                try:
+                    update_password(user, new_pw)
+                    st.toast("密碼已成功更新")
+                    st.success("密碼已更新！下次登入請使用新密碼。")
+                except Exception as ex:
+                    st.error(f"更新失敗：{ex}")
+
+
+def cat_panel():
+    st.caption("自訂事件分類名稱與標籤顏色（儲存後所有月曆、週曆與清單卡片會同步套用）。")
+    cats = dict(get_cats())
+    updated = {}
+    to_del = None
+
+    for idx, (cname, cval) in enumerate(cats.items()):
+        c1, c2, c3 = st.columns([4, 1.5, 1])
+        if cname == "其他":
+            c1.text_input("分類名稱", value=cname, disabled=True, key=f"cat_n_{idx}", label_visibility="collapsed")
+            new_name = "其他"
+        else:
+            new_name = c1.text_input("分類名稱", value=cname, key=f"cat_n_{idx}", label_visibility="collapsed").strip()
+        new_color = c2.color_picker("顏色", value=cval, key=f"cat_c_{idx}", label_visibility="collapsed")
+        if cname != "其他":
+            if c3.button("🗑", key=f"cat_del_{idx}", help="刪除此分類"):
+                to_del = cname
+        if new_name:
+            updated[new_name] = new_color
+
+    if to_del:
+        cats.pop(to_del, None)
+        try:
+            save_cats(cats)
+            st.toast(f"已刪除分類「{to_del}」")
+            st.rerun()
+        except Exception as ex:
+            st.error(f"儲存失敗：請在 Supabase SQL Editor 執行 `alter table users add column if not exists custom_cats text;`（{ex}）")
+
+    if st.button("儲存分類與顏色修改", use_container_width=True, type="primary"):
+        try:
+            save_cats(updated)
+            st.toast("已更新分類與顏色")
+            st.rerun()
+        except Exception as ex:
+            st.error(f"儲存失敗：請在 Supabase SQL Editor 執行 `alter table users add column if not exists custom_cats text;`（{ex}）")
+
+    st.divider()
+    st.markdown("**➕ 新增自訂分類**")
+    ac1, ac2, ac3 = st.columns([4, 1.5, 2])
+    add_name = ac1.text_input("新分類名稱", placeholder="例如：社團、打工、運動", label_visibility="collapsed")
+    add_color = ac2.color_picker("新分類顏色", value="#9B51E0", label_visibility="collapsed")
+    if ac3.button("新增分類", use_container_width=True):
+        nm = add_name.strip()
+        if not nm:
+            st.error("請輸入分類名稱")
+        elif nm == HOLIDAY:
+            st.error("此名稱為系統保留字")
+        elif nm in cats:
+            st.error("此分類已存在")
+        else:
+            # 保持「其他」在最後一項
+            other_c = cats.pop("其他", DEFAULT_CATS["其他"])
+            cats[nm] = add_color
+            cats["其他"] = other_c
+            try:
+                save_cats(cats)
+                st.toast(f"已新增分類「{nm}」")
+                st.rerun()
+            except Exception as ex:
+                st.error(f"新增失敗：請在 Supabase SQL Editor 執行 `alter table users add column if not exists custom_cats text;`（{ex}）")
+
+    if st.button("↩ 恢復預設分類與顏色", use_container_width=True):
+        try:
+            save_cats(dict(DEFAULT_CATS))
+            st.toast("已恢復預設值")
+            st.rerun()
+        except Exception as ex:
+            st.error(f"重設失敗：{ex}")
 
 
 def notify_panel():
@@ -1002,8 +1258,13 @@ def io_panel(events):
 # ---------- 主程式 ----------
 init_test_user()
 if "user" not in st.session_state:
-    login_page()
-    st.stop()
+    saved_user = verify_token(st.query_params.get("t", ""))
+    if saved_user:
+        st.session_state.user = saved_user
+    else:
+        st.query_params.clear()
+        login_page()
+        st.stop()
 
 events = load_events()
 if "cur" not in st.session_state:
@@ -1067,5 +1328,6 @@ if vc[3].button("下一個 ▶", use_container_width=True):
         (cur.replace(day=28) + timedelta(days=4)).replace(day=1)
     st.rerun()
 
+search_panel(events)
 important_panel(events)
 {"月": month_view, "週": week_view, "清單": list_view}[view](events, cur)
