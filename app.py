@@ -528,6 +528,48 @@ def event_card(e, off=False):
             f"{note}</div></div>")
 
 
+def search_panel(events):
+    """事件搜尋欄：比對標題、備註與分類，並提供快速跳轉到該事件日期的按鈕。"""
+    q = st.text_input("🔍 搜尋事件", placeholder="輸入標題、備註或分類關鍵字...", label_visibility="collapsed")
+    kw = q.strip().lower()
+    if not kw:
+        return
+
+    matches = [
+        e for e in events
+        if e.get("cat") != HOLIDAY and (
+            kw in e["title"].lower()
+            or kw in (e.get("note") or "").lower()
+            or kw in e["cat"].lower()
+        )
+    ]
+    matches.sort(key=lambda e: (e["date"], e["start"]))
+
+    with st.container(border=True):
+        st.caption(f"搜尋「{q.strip()}」：共找到 {len(matches)} 筆事件")
+        if not matches:
+            st.info("找不到符合的事件")
+            return
+
+        for idx, e in enumerate(matches):
+            d = date.fromisoformat(e["date"])
+            rep_tag = f"（{e['repeat']}重複）" if e.get("repeat", "無") != "無" else ""
+            c1, c2 = st.columns([5, 1])
+            with c1:
+                st.markdown(
+                    f"<div class='dh' style='margin:4px 0'>{d.year}/{d.month}/{d.day}（週{WEEKDAYS[d.weekday()]}）{rep_tag}</div>"
+                    + event_card(e),
+                    unsafe_allow_html=True,
+                )
+            with c2:
+                st.write("")  # 對齊卡片垂直位置
+                st.write("")
+                if st.button("前往該日", key=f"jump-{e['id']}-{idx}", use_container_width=True):
+                    st.session_state.cur = d
+                    st.session_state.selected = d
+                    st.rerun()
+
+
 def important_panel(events):
     """首頁上方：未來 14 天內標為 ⭐ 重要的事項。"""
     today, hol, rows = tw_today(), holiday_dates(events), []
@@ -1067,5 +1109,6 @@ if vc[3].button("下一個 ▶", use_container_width=True):
         (cur.replace(day=28) + timedelta(days=4)).replace(day=1)
     st.rerun()
 
+search_panel(events)
 important_panel(events)
 {"月": month_view, "週": week_view, "清單": list_view}[view](events, cur)
