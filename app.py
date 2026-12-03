@@ -272,8 +272,7 @@ def login_page():
                         send_mail(
                             g["user"], g["app_password"], saved_mail,
                             "🔑 行事曆重設密碼驗證碼",
-                            f"您好，您的重設密碼驗證碼為：{otp}
-驗證碼將於 10 分鐘後失效，若非本人操作請忽略此信。",
+                            f"您好，您的重設密碼驗證碼為：{otp}\n驗證碼將於 10 分鐘後失效，若非本人操作請忽略此信。",
                         )
                         st.success(f"驗證碼已寄至 {saved_mail}（10 分鐘內有效）")
                     except Exception as ex:
