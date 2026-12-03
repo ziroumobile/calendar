@@ -11,6 +11,7 @@ import io
 import json
 import os
 import re
+import secrets
 import uuid
 from datetime import date, datetime, timedelta, timezone
 
@@ -148,6 +149,10 @@ def create_user(name, pw):
     db().table("users").insert({"username": name, **hash_pw(pw)}).execute()
 
 
+def update_password(name, new_pw):
+    db().table("users").update(hash_pw(new_pw)).eq("username", name).execute()
+
+
 def get_cats():
     """取得目前帳號的分類與顏色（若資料庫尚未設定或無自訂欄位則回傳預設值）。"""
     if "cats_cache" in st.session_state:
@@ -220,7 +225,7 @@ def login_page():
     st.title("📅 行事曆")
     _, mid, _ = st.columns([1, 1.2, 1])
     with mid:
-        tab_in, tab_up = st.tabs(["登入", "註冊"])
+        tab_in, tab_up, tab_fp = st.tabs(["登入", "註冊", "🔑 忘記密碼"])
         with tab_in:
             with st.form("login"):
                 name = st.text_input("帳號")
@@ -247,6 +252,54 @@ def login_page():
                     else:
                         create_user(name.strip(), pw)
                         st.success("建立成功，請回到「登入」分頁")
+        with tab_fp:
+            st.caption("請輸入帳號與該帳號在「⚙ 設定 → 通知」登記的 Email，系統將寄送 6 位數驗證碼。")
+            fp_user = st.text_input("帳號", key="fp_user")
+            fp_email = st.text_input("登記的 Email", placeholder="name@gmail.com", key="fp_email")
+            if st.button("寄送驗證碼", use_container_width=True, key="fp_send"):
+                u_obj = get_user(fp_user.strip())
+                saved_mail = (u_obj or {}).get("email") or ""
+                if not u_obj or not saved_mail or saved_mail.lower() != fp_email.strip().lower():
+                    st.error("帳號不存在，或與該帳號登記的 Email 不符")
+                elif "gmail" not in st.secrets:
+                    st.error("系統尚未設定寄信服務（[gmail]），請聯絡管理員")
+                else:
+                    otp = f"{secrets.randbelow(1000000):06d}"
+                    exp = datetime.now(timezone.utc) + timedelta(minutes=10)
+                    st.session_state.fp_reset = {"user": fp_user.strip(), "otp": otp, "exp": exp}
+                    try:
+                        g = st.secrets["gmail"]
+                        send_mail(
+                            g["user"], g["app_password"], saved_mail,
+                            "🔑 行事曆重設密碼驗證碼",
+                            f"您好，您的重設密碼驗證碼為：{otp}
+驗證碼將於 10 分鐘後失效，若非本人操作請忽略此信。",
+                        )
+                        st.success(f"驗證碼已寄至 {saved_mail}（10 分鐘內有效）")
+                    except Exception as ex:
+                        st.error(f"寄信失敗：{ex}")
+
+            reset_info = st.session_state.get("fp_reset")
+            if reset_info:
+                st.divider()
+                with st.form("fp_confirm"):
+                    code_in = st.text_input("輸入 6 位數驗證碼", max_chars=6)
+                    npw1 = st.text_input("新密碼", type="password")
+                    npw2 = st.text_input("再輸入一次新密碼", type="password")
+                    if st.form_submit_button("重設密碼", use_container_width=True, type="primary"):
+                        if datetime.now(timezone.utc) > reset_info["exp"]:
+                            st.session_state.pop("fp_reset", None)
+                            st.error("驗證碼已過期，請重新寄送")
+                        elif not hmac.compare_digest(code_in.strip(), reset_info["otp"]):
+                            st.error("驗證碼錯誤")
+                        elif not npw1:
+                            st.error("新密碼不可空白")
+                        elif npw1 != npw2:
+                            st.error("兩次密碼不一致")
+                        else:
+                            update_password(reset_info["user"], npw1)
+                            st.session_state.pop("fp_reset", None)
+                            st.success("密碼已重設成功！請切換回「登入」分頁使用新密碼登入。")
 
 
 # ---------- 資料（存在 Supabase，每個帳號各自一份） ----------
@@ -1022,7 +1075,9 @@ def edit_dialog(e):
 # ---------- 設定（課表匯入、匯入 / 匯出、登出） ----------
 @st.dialog("⚙ 設定", width="large")
 def settings_dialog(events):
-    tab_cat, tab_tt, tab_nt, tab_io = st.tabs(["🏷 分類與顏色", "📥 課表匯入", "🔔 通知", "⇅ 匯入 / 匯出"])
+    tab_cat, tab_tt, tab_nt, tab_io, tab_pw = st.tabs(
+        ["🏷 分類與顏色", "📥 課表匯入", "🔔 通知", "⇅ 匯入 / 匯出", "🔐 修改密碼"]
+    )
     with tab_cat:
         cat_panel()
     with tab_tt:
@@ -1038,6 +1093,33 @@ def settings_dialog(events):
                 st.session_state.pop(k, None)
             st.query_params.clear()
             st.rerun()
+    with tab_pw:
+        password_panel()
+
+
+def password_panel():
+    user = st.session_state.user
+    st.caption(f"目前帳號：**{user}**（建議同時到「🔔 通知」登記 Email，以便日後忘記密碼時接收驗證碼）")
+    with st.form("change_pw_form", clear_on_submit=True):
+        old_pw = st.text_input("目前密碼", type="password")
+        new_pw = st.text_input("新密碼", type="password")
+        new_pw2 = st.text_input("確認新密碼", type="password")
+        if st.form_submit_button("更新密碼", use_container_width=True, type="primary"):
+            if not check_login(user, old_pw):
+                st.error("目前密碼不正確")
+            elif not new_pw:
+                st.error("新密碼不可空白")
+            elif new_pw != new_pw2:
+                st.error("兩次輸入的新密碼不一致")
+            elif old_pw == new_pw:
+                st.error("新密碼不可與目前密碼相同")
+            else:
+                try:
+                    update_password(user, new_pw)
+                    st.toast("密碼已成功更新")
+                    st.success("密碼已更新！下次登入請使用新密碼。")
+                except Exception as ex:
+                    st.error(f"更新失敗：{ex}")
 
 
 def cat_panel():
