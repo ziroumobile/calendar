@@ -825,6 +825,126 @@ def list_view(events, cur):
         st.info("本月沒有事件")
 
 
+# ---------- 好友（直接邀請，免互傳 CSV） ----------
+def _fr_all():
+    me = st.session_state.user
+    t = lambda: db().table("friendships").select("*")
+    return t().eq("requester", me).execute().data + t().eq("addressee", me).execute().data
+
+
+def friend_state():
+    """回傳 {"friends": [(id, 名稱)], "incoming": [...收到的邀請], "outgoing": [...送出待回覆]}。"""
+    me, out = st.session_state.user, {"friends": [], "incoming": [], "outgoing": []}
+    for r in _fr_all():
+        other = r["addressee"] if r["requester"] == me else r["requester"]
+        if r["status"] == "accepted":
+            out["friends"].append((r["id"], other))
+        elif r["requester"] == me:
+            out["outgoing"].append((r["id"], other))
+        else:
+            out["incoming"].append((r["id"], other))
+    for k in out:
+        out[k].sort(key=lambda x: x[1])
+    return out
+
+
+def send_friend_request(name):
+    """回傳 (成功?, 訊息)。對方若已先邀請你，會直接成為好友。"""
+    me, name = st.session_state.user, name.strip()
+    if not name:
+        return False, "請輸入對方帳號"
+    if name == me:
+        return False, "不能加自己為好友"
+    if not get_user(name):
+        return False, "找不到這個帳號"
+    stt = friend_state()
+    if any(n == name for _, n in stt["friends"]):
+        return False, "你們已經是好友了"
+    if any(n == name for _, n in stt["outgoing"]):
+        return False, "已經送出邀請，等對方接受"
+    for rid, n in stt["incoming"]:
+        if n == name:  # 對方先邀請我 → 直接接受
+            db().table("friendships").update({"status": "accepted"}).eq("id", rid).execute()
+            return True, f"{name} 之前已邀請你，現在成為好友了！"
+    db().table("friendships").insert({"id": uuid.uuid4().hex[:10], "requester": me,
+                                      "addressee": name, "status": "pending"}).execute()
+    return True, f"已送出邀請給 {name}"
+
+
+def respond_friend(rid, accept):
+    me = st.session_state.user
+    q = db().table("friendships")
+    if accept:
+        q.update({"status": "accepted"}).eq("id", rid).eq("addressee", me).execute()
+    else:
+        q.delete().eq("id", rid).eq("addressee", me).execute()
+
+
+def remove_friend(rid):
+    """移除好友／取消送出的邀請（雙方任一方都可以）。"""
+    me = st.session_state.user
+    for col in ("requester", "addressee"):
+        db().table("friendships").delete().eq("id", rid).eq(col, me).execute()
+
+
+def load_friend_busy(name):
+    """讀取好友的「忙碌時段」。只取時間與重複規則，不取標題、備註；必須是已接受的好友。"""
+    if name not in [n for _, n in friend_state()["friends"]]:
+        return []
+    rows = (db().table("events")
+            .select("id,date,start_time,end_time,cat,repeat,repeat_until,exdates,hidden_dates")
+            .eq("username", name).execute().data)
+    return [{"id": r["id"], "title": "忙碌", "date": r["date"], "start": r["start_time"][:5],
+             "end": r["end_time"][:5], "cat": r["cat"], "repeat": r["repeat"],
+             "until": r.get("repeat_until") or "", "note": "", "exdates": r.get("exdates") or "",
+             "hidden": r.get("hidden_dates") or ""} for r in rows]
+
+
+def friends_panel():
+    st.caption("加好友後，在「共同空閒」直接勾選好友就能找大家都有空的時段，不用再互傳 CSV。"
+               "好友只看得到你「哪些時段有事」，看不到事件標題與備註。")
+    try:
+        stt = friend_state()
+    except Exception:
+        st.error("好友功能尚未啟用：請先在 Supabase SQL Editor 執行 friends_setup.sql")
+        return
+    c1, c2 = st.columns([3, 1])
+    name = c1.text_input("對方帳號", placeholder="輸入好友的帳號", label_visibility="collapsed")
+    if c2.button("送出邀請", use_container_width=True, type="primary"):
+        ok, msg = send_friend_request(name)
+        (st.success if ok else st.error)(msg)
+        if ok:
+            st.rerun(scope="fragment")
+    if stt["incoming"]:
+        st.markdown(f"**📨 收到的邀請（{len(stt['incoming'])}）**")
+        for rid, n in stt["incoming"]:
+            a, b, c = st.columns([3, 1, 1])
+            a.write(f"👤 {n}")
+            if b.button("接受", key=f"fr-ok-{rid}", use_container_width=True):
+                respond_friend(rid, True)
+                st.rerun(scope="fragment")
+            if c.button("拒絕", key=f"fr-no-{rid}", use_container_width=True):
+                respond_friend(rid, False)
+                st.rerun(scope="fragment")
+    if stt["outgoing"]:
+        st.markdown("**⏳ 已送出，等對方接受**")
+        for rid, n in stt["outgoing"]:
+            a, b = st.columns([4, 1])
+            a.write(f"👤 {n}")
+            if b.button("取消", key=f"fr-cx-{rid}", use_container_width=True):
+                remove_friend(rid)
+                st.rerun(scope="fragment")
+    st.markdown(f"**👥 我的好友（{len(stt['friends'])}）**")
+    if not stt["friends"]:
+        st.caption("還沒有好友")
+    for rid, n in stt["friends"]:
+        a, b = st.columns([4, 1])
+        a.write(f"👤 {n}")
+        if b.button("移除", key=f"fr-rm-{rid}", use_container_width=True):
+            remove_friend(rid)
+            st.rerun(scope="fragment")
+
+
 # ---------- 共同空閒時段 ----------
 def to_min(t):
     h, m = t.split(":")[:2]
@@ -863,10 +983,21 @@ def common_free(people, d1, d2, w1, w2, min_len):
 
 def free_time_view(my_events):
     st.subheader("🤝 共同空閒時段")
-    st.caption("匯入其他人用本系統匯出的 CSV（不限人數），檔案只在這次使用中處理，不會存進資料庫。")
-    files = st.file_uploader("匯入其他人的行事曆 CSV（可多選）", type="csv",
-                             accept_multiple_files=True)
     people = {"我": my_events}
+    try:
+        friends = [n for _, n in friend_state()["friends"]]
+    except Exception:
+        friends = []
+        st.caption("（好友功能尚未啟用，請先執行 friends_setup.sql）")
+    if friends:
+        for n in st.multiselect("👥 好友", friends, placeholder="選擇要一起找空檔的好友"):
+            people[f"👥 {n}"] = load_friend_busy(n)
+    else:
+        st.caption("還沒有好友？到 ⚙ 設定 → 👥 好友 輸入對方帳號送出邀請。")
+    with st.expander("📁 或用 CSV 匯入（對方沒有帳號時）"):
+        st.caption("匯入其他人用本系統匯出的 CSV，只在這次使用中處理，不會存進資料庫。")
+        files = st.file_uploader("匯入其他人的行事曆 CSV（可多選）", type="csv",
+                                 accept_multiple_files=True)
     for f in files or []:
         name, n = os.path.splitext(f.name)[0], 2
         while name in people:  # 檔名重複時加編號
@@ -1074,8 +1205,8 @@ def edit_dialog(e):
 # ---------- 設定（課表匯入、匯入 / 匯出、登出） ----------
 @st.dialog("⚙ 設定", width="large")
 def settings_dialog(events):
-    tab_cat, tab_tt, tab_nt, tab_io, tab_pw = st.tabs(
-        ["🏷 分類與顏色", "📥 課表匯入", "🔔 通知", "⇅ 匯入 / 匯出", "🔐 修改密碼"]
+    tab_cat, tab_tt, tab_nt, tab_fr, tab_io, tab_pw = st.tabs(
+        ["🏷 分類與顏色", "📥 課表匯入", "🔔 通知", "👥 好友", "⇅ 匯入 / 匯出", "🔐 修改密碼"]
     )
     with tab_cat:
         cat_panel()
@@ -1083,6 +1214,8 @@ def settings_dialog(events):
         import_panel()
     with tab_nt:
         notify_panel()
+    with tab_fr:
+        friends_panel()
     with tab_io:
         io_panel(events)
         st.divider()  # 登出放在這一頁最底下
@@ -1294,6 +1427,13 @@ with st.container(key="topbar"):
         st.rerun()
     if tc[3].button("⚙️", help="設定：課表匯入、匯入 / 匯出、登出"):
         settings_dialog(events)
+
+try:  # 有人邀請你時提醒一下（好友資料表還沒建立就略過）
+    _inc = friend_state()["incoming"]
+    if _inc:
+        st.info(f"👥 {'、'.join(n for _, n in _inc[:3])} 邀請你成為好友，請到 ⚙ 設定 → 👥 好友 處理。")
+except Exception:
+    pass
 
 pend = st.session_state.pop("pending", None)  # 取出即清除，關掉視窗不會再跳
 if pend:
