@@ -960,18 +960,45 @@ def stats_view(events, cur):
             unsafe_allow_html=True,
         )
 
-    # 2. 週 / 月 每日分佈圖表（堆疊長條圖：滑鼠移上去會顯示該分類名稱與時數）
+    # 2. 週 / 月 每日分佈圖表（Altair 堆疊長條圖：滑鼠提示框全中文）
     if mode in ("週", "月"):
+        import altair as alt
+
         st.markdown("### 📅 每日使用時數（小時）")
         active_cats = [c for c, _ in sorted_cats]
         chart_rows = []
         for d, dc in daily_cat_mins.items():
-            row = {"日期": f"{d.month}/{d.day}"}
+            d_str = f"{d.month}/{d.day}"
             for c in active_cats:
-                row[c] = round(dc.get(c, 0) / 60, 2)
-            chart_rows.append(row)
-        chart_colors = [cats.get(c, "#8E8E93") for c in active_cats]
-        st.bar_chart(chart_rows, x="日期", y=active_cats, color=chart_colors)
+                hrs = round(dc.get(c, 0) / 60, 2)
+                if hrs > 0:
+                    chart_rows.append({
+                        "日期": d_str,
+                        "分類": c,
+                        "時數（小時）": hrs,
+                    })
+        date_order = [f"{d.month}/{d.day}" for d in daily_cat_mins.keys()]
+        color_range = [cats.get(c, "#8E8E93") for c in active_cats]
+
+        chart = (
+            alt.Chart(alt.Data(values=chart_rows))
+            .mark_bar()
+            .encode(
+                x=alt.X("日期:N", sort=date_order, title="日期"),
+                y=alt.Y("時數（小時）:Q", title="時數（小時）"),
+                color=alt.Color(
+                    "分類:N",
+                    scale=alt.Scale(domain=active_cats, range=color_range),
+                    legend=alt.Legend(title="分類"),
+                ),
+                tooltip=[
+                    alt.Tooltip("日期:N", title="日期"),
+                    alt.Tooltip("分類:N", title="分類"),
+                    alt.Tooltip("時數（小時）:Q", title="時數（小時）"),
+                ],
+            )
+        )
+        st.altair_chart(chart, use_container_width=True)
 
     # 3. 完整統計表格
     with st.expander("📋 查看各分類明細表"):
@@ -1507,3 +1534,4 @@ countdown_panel(events)
 important_panel(events)
 view_events = filter_and_search_bar(events)
 {"月": month_view, "週": week_view, "清單": list_view}[view](view_events, cur)
+已透過程式碼處理及分析
