@@ -915,22 +915,22 @@ def stats_view(events, cur):
 
     cats = get_cats()
     cat_mins = {}
-    daily_mins = {}
+    daily_cat_mins = {}
     total_mins = 0
     total_count = 0
 
     day = d1
     while day <= d2:
         evs = busy_on(events, day)  # 放假日與隱藏事件不計入
-        day_sum = 0
+        dc = {}
         for e in evs:
             m = _dur_min(e)
             c = e["cat"]
             cat_mins[c] = cat_mins.get(c, 0) + m
-            day_sum += m
+            dc[c] = dc.get(c, 0) + m
             total_mins += m
             total_count += 1
-        daily_mins[day] = day_sum
+        daily_cat_mins[day] = dc
         day += timedelta(days=1)
 
     m1, m2, m3 = st.columns(3)
@@ -960,14 +960,18 @@ def stats_view(events, cur):
             unsafe_allow_html=True,
         )
 
-    # 2. 週 / 月 每日分佈圖表
+    # 2. 週 / 月 每日分佈圖表（堆疊長條圖：滑鼠移上去會顯示該分類名稱與時數）
     if mode in ("週", "月"):
         st.markdown("### 📅 每日使用時數（小時）")
-        chart_data = {
-            f"{d.month}/{d.day}": round(m / 60, 2)
-            for d, m in daily_mins.items()
-        }
-        st.bar_chart(chart_data)
+        active_cats = [c for c, _ in sorted_cats]
+        chart_rows = []
+        for d, dc in daily_cat_mins.items():
+            row = {"日期": f"{d.month}/{d.day}"}
+            for c in active_cats:
+                row[c] = round(dc.get(c, 0) / 60, 2)
+            chart_rows.append(row)
+        chart_colors = [cats.get(c, "#8E8E93") for c in active_cats]
+        st.bar_chart(chart_rows, x="日期", y=active_cats, color=chart_colors)
 
     # 3. 完整統計表格
     with st.expander("📋 查看各分類明細表"):
