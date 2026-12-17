@@ -985,7 +985,11 @@ def stats_view(events, cur):
             .mark_bar()
             .encode(
                 x=alt.X("日期:N", sort=date_order, title="日期"),
-                y=alt.Y("時數（小時）:Q", title="時數（小時）"),
+                y=alt.Y(
+                 "時數（小時）:Q",
+                 title="時數（小時）",
+                 axis=alt.Axis(tickMinStep=1, format="d"),
+             ),
                 color=alt.Color(
                     "分類:N",
                     scale=alt.Scale(domain=active_cats, range=color_range),
