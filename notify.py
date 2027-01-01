@@ -1,6 +1,6 @@
 """行事曆通知排程：由 GitHub Actions 每 10 分鐘執行一次（.github/workflows/notify.yml）。
-找出「開始前 N 分鐘」落在現在這個時間點的事件，寄 Email 給該帳號登記的信箱。
-環境變數：SUPABASE_URL、SUPABASE_KEY（service_role）、GMAIL_USER、GMAIL_APP_PASSWORD
+找出「開始前 N 分鐘」落在現在這個時間點的事件，寄 Email／Telegram 訊息給該帳號（有登記哪種就寄哪種）。
+環境變數：SUPABASE_URL、SUPABASE_KEY（service_role）、GMAIL_USER、GMAIL_APP_PASSWORD、TELEGRAM_BOT_TOKEN（選填）
 """
 import calendar
 import os
@@ -10,6 +10,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from supabase import create_client
 
 from mailer import send_mail
+from tg import send_telegram
 
 TZ = timezone(timedelta(hours=8))  # 台灣時間（無日光節約時間）
 HOLIDAY = "放假"
@@ -57,29 +58,34 @@ def main():
                  "（Settings → Secrets and variables → Actions → New repository secret）")
     sb = create_client(os.environ["SUPABASE_URL"].strip(), os.environ["SUPABASE_KEY"].strip())
     gmail_user, gmail_pw = os.environ["GMAIL_USER"].strip(), os.environ["GMAIL_APP_PASSWORD"].replace(" ", "")
+    tg_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 
     try:
-        emails = {u["username"]: u["email"] for u in
-                  sb.table("users").select("username,email").execute().data if u.get("email")}
+        # 用 * 讀取：還沒執行 telegram_setup.sql 時，Email 通知照常運作
+        users = sb.table("users").select("*").execute().data
+        emails = {u["username"]: u["email"] for u in users if u.get("email")}
+        chats = ({u["username"]: u["telegram_chat_id"] for u in users if u.get("telegram_chat_id")}
+                 if tg_token else {})
         events = sb.table("events").select("*").gt("notify_min", 0).execute().data
     except Exception as ex:
         sys.exit(f"❌ 讀取 Supabase 失敗：{ex}\n"
                  "常見原因：SUPABASE_KEY 不是 service_role 金鑰，或 setup.sql 的新欄位"
                  "（users.email、events.notify_min、notified_for…）還沒執行。")
-    print(f"現在（台灣時間）{now:%Y-%m-%d %H:%M}；有登記 Email 的帳號 {len(emails)} 個；"
-          f"有設提醒的事件 {len(events)} 個")
+    print(f"現在（台灣時間）{now:%Y-%m-%d %H:%M}；有登記 Email 的帳號 {len(emails)} 個、"
+          f"Telegram {len(chats)} 個；有設提醒的事件 {len(events)} 個")
     for e in events:
         print(f"  - {e['username']} / {e['title']} / {e['date']} {e['start_time'][:5]}"
               f" 提前 {e['notify_min']} 分 / 已通知到 {e.get('notified_for')} / "
-              f"{'有' if emails.get(e['username']) else '沒有'}登記 Email")
+              f"{'有' if emails.get(e['username']) else '沒有'}登記 Email / "
+              f"{'有' if chats.get(e['username']) else '沒有'}綁定 Telegram")
     holidays = {}
     for h in sb.table("events").select("username,date").eq("cat", HOLIDAY).execute().data:
         holidays.setdefault(h["username"], set()).add(h["date"])
 
     sent = failed = 0
     for e in events:
-        to = emails.get(e["username"])
-        if not to or e.get("cat") == HOLIDAY:
+        to, chat = emails.get(e["username"]), chats.get(e["username"])
+        if not (to or chat) or e.get("cat") == HOLIDAY:
             continue
         for k in range(e["notify_min"] // 1440 + 2):  # 提醒最久提前 7 天，往後多看幾天
             d = now.date() + timedelta(days=k)
@@ -102,14 +108,27 @@ def main():
                     f"分類：{e['cat']}　（{lead_text(e['notify_min'])}開始）\n")
             if e.get("note"):
                 body += f"備註：{e['note']}\n"
-            try:
-                send_mail(gmail_user, gmail_pw, to, subject, body)
-                sb.table("events").update({"notified_for": d.isoformat()}).eq("id", e["id"]).execute()
-                sent += 1
-            except Exception as ex:  # 單一封失敗不影響其他人，最後讓 Action 顯示失敗
-                failed += 1
-                print(f"寄送失敗 {e['id']}: {ex}", file=sys.stderr)
-    print(f"{now:%Y-%m-%d %H:%M} 寄出 {sent} 封，失敗 {failed} 封")
+            jobs = []
+            if to:
+                jobs.append(("Email", lambda: send_mail(gmail_user, gmail_pw, to, subject, body)))
+            if chat:
+                jobs.append(("Telegram", lambda: send_telegram(tg_token, chat, f"⏰ {body}")))
+            ok = 0
+            for channel, job in jobs:
+                try:
+                    job()
+                    ok += 1
+                except Exception as ex:  # 單一則失敗不影響其他人，最後讓 Action 顯示失敗
+                    failed += 1
+                    print(f"{channel} 寄送失敗 {e['id']}: {ex}", file=sys.stderr)
+            sent += ok
+            if ok:  # 任一管道成功就記下，避免每 10 分鐘重複通知；全部失敗則下次重試
+                try:
+                    sb.table("events").update({"notified_for": d.isoformat()}).eq("id", e["id"]).execute()
+                except Exception as ex:
+                    failed += 1
+                    print(f"更新通知紀錄失敗 {e['id']}: {ex}", file=sys.stderr)
+    print(f"{now:%Y-%m-%d %H:%M} 寄出 {sent} 則，失敗 {failed} 則")
     if failed:
         sys.exit(1)
 

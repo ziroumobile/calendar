@@ -19,6 +19,7 @@ import streamlit as st
 
 from mailer import send_mail
 from schedule_import import PARSERS, decode_bytes, default_semester
+from tg import bot_username, find_chat_id, send_telegram
 
 st.set_page_config(page_title="行事曆", page_icon="📅", layout="wide")
 
@@ -45,7 +46,7 @@ HOLIDAY_PREFIX = "hol-"
 NOTIFY_OPTS = {"不通知": None, "開始前 10 分鐘": 10, "開始前 30 分鐘": 30, "開始前 1 小時": 60,
                "開始前 3 小時": 180, "前一天": 1440, "自訂（填下方數字）": -1}
 NOTIFY_UNITS = {"分鐘": 1, "小時": 60, "天": 1440}
-NOTIFY_MAX = 7 * 1440  # 最久提前 7 天  # 值＝提前幾分鐘寄 Email（由 notify.py 排程寄出）
+NOTIFY_MAX = 7 * 1440  # 最久提前 7 天  # 值＝提前幾分鐘通知（由 notify.py 排程寄出）
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 CSS = """
@@ -1165,8 +1166,9 @@ def import_panel():
 # ---------- 新增事件 ----------
 @st.dialog("➕ 新增事件")
 def add_dialog(cur, events):
-    if not (get_user(st.session_state.user) or {}).get("email"):
-        st.caption("🔔 想收到 Email 提醒，請先到 ⚙ 設定 → 通知 填寫信箱。")
+    me = get_user(st.session_state.user) or {}
+    if not (me.get("email") or me.get("telegram_chat_id")):
+        st.caption("🔔 想收到提醒，請先到 ⚙ 設定 → 通知 填寫信箱或綁定 Telegram。")
     with st.form("add", clear_on_submit=True):
         title = st.text_input("標題")
         d = st.date_input("日期", cur)
@@ -1178,7 +1180,7 @@ def add_dialog(cur, events):
         until = st.date_input("重複至（可留空＝一直重複）", value=None)
         note = st.text_area("備註", height=70)
         imp = st.checkbox("⭐ 重要事項")
-        nlabel = st.selectbox("提醒（寄 Email）", list(NOTIFY_OPTS))
+        nlabel = st.selectbox("提醒（Email／Telegram）", list(NOTIFY_OPTS))
         st.caption("自訂提醒：上面選「自訂」才會使用")
         cn1, cn2 = st.columns(2)
         ncustom = cn1.number_input("提前多久", min_value=1, value=15, step=1)
@@ -1233,7 +1235,7 @@ def edit_dialog(e):
         note = st.text_area("備註", e.get("note", ""), height=70)
         imp = st.checkbox("⭐ 重要事項", bool(e.get("important")))
         opts = list(NOTIFY_OPTS)
-        nlabel = st.selectbox("提醒（寄 Email）", opts, index=opts.index(preset))
+        nlabel = st.selectbox("提醒（Email／Telegram）", opts, index=opts.index(preset))
         st.caption("自訂提醒：上面選「自訂」才會使用")
         cn1, cn2 = st.columns(2)
         ncustom = cn1.number_input("提前多久", min_value=1, value=int(cval), step=1)
@@ -1413,6 +1415,64 @@ def notify_panel():
                 st.error(f"寄送失敗：{ex}")
     elif saved:
         st.caption("（要使用「寄送測試信」需在 Streamlit Secrets 加入 [gmail]，見 NOTIFY_SETUP.md）")
+    st.divider()
+    telegram_panel()
+
+
+def set_chat_id(user, chat_id):
+    try:
+        db().table("users").update({"telegram_chat_id": chat_id}).eq("username", user).execute()
+    except Exception as ex:  # 最常見原因：users 資料表還沒有 telegram_chat_id 欄位
+        st.error(f"儲存失敗：請確認已執行 telegram_setup.sql。（{ex}）")
+        return False
+    return True
+
+
+def telegram_panel():
+    user = st.session_state.user
+    chat_id = (get_user(user) or {}).get("telegram_chat_id")
+    st.markdown("**✈️ Telegram 通知**")
+    if "telegram" not in st.secrets:
+        st.caption("（系統尚未設定 Telegram：需在 Streamlit Secrets 加入 [telegram]，見 NOTIFY_SETUP.md）")
+        return
+    token = st.secrets["telegram"]["bot_token"]
+    if chat_id:
+        st.caption("已綁定 Telegram，提醒會同時傳到那裡。")
+        if st.button("寄送測試訊息", use_container_width=True):
+            try:
+                send_telegram(token, chat_id, "📅 收到這則訊息代表行事曆的 Telegram 通知設定正確。")
+                st.success("已傳送")
+            except Exception as ex:
+                st.error(f"傳送失敗：{ex}")
+        if st.button("解除綁定", use_container_width=True) and set_chat_id(user, None):
+            st.toast("已解除 Telegram 綁定")
+            st.rerun()
+        return
+
+    # 綁定碼綁在這個登入工作階段與帳號上，別人猜不到也冒用不了
+    link = st.session_state.get("tg_link")
+    if not link or link["user"] != user:
+        try:
+            bot = bot_username(token)
+        except Exception as ex:
+            st.error(str(ex))
+            return
+        link = st.session_state.tg_link = {"user": user, "bot": bot, "code": secrets.token_urlsafe(16)}
+    st.caption("1. 按下面按鈕開啟 Telegram，按「Start」　2. 回到這裡按「完成綁定」")
+    st.link_button("開啟 Telegram 綁定", f"https://t.me/{link['bot']}?start={link['code']}",
+                   use_container_width=True)
+    if st.button("完成綁定", use_container_width=True, type="primary"):
+        try:
+            found = find_chat_id(token, link["code"])
+        except Exception as ex:
+            st.error(str(ex))
+            return
+        if not found:
+            st.error("還沒收到，請確認已在 Telegram 按下 Start，再按一次")
+        elif set_chat_id(user, found):
+            st.session_state.pop("tg_link", None)
+            st.toast("Telegram 綁定完成")
+            st.rerun()
 
 
 def io_panel(events):
