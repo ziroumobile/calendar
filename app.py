@@ -1598,4 +1598,3 @@ countdown_panel(events)
 important_panel(events)
 view_events = filter_and_search_bar(events)
 {"月": month_view, "週": week_view, "清單": list_view}[view](view_events, cur)
-已透過程式碼處理及分析
